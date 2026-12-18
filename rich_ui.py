@@ -31,7 +31,7 @@ import config
 logger = logging.getLogger("lfntd.ui")
 _SESSION: Optional[aiohttp.ClientSession] = None
 
-# Заголовки экранов, где рендерится красивая нативная таблица Telegram (`type: "table"`)
+# Заголовки экранов, где рендерится нативная таблица Telegram (`type: "table"`)
 _TABLE_WHITELIST_HEADERS = {
     ("Редкость", "В бусте (x3 шанс)", "Шанс"),
     ("Энчант", "Эффект", "Шанс"),
@@ -42,6 +42,30 @@ _TABLE_WHITELIST_HEADERS = {
     ("День", "Награда", "Статус"),
     ("Возможный юнит", "Шанс"),
 }
+
+
+# -------------------- HTTP-СЕССИЯ ДЛЯ BOT API --------------------
+
+async def get_http_session() -> aiohttp.ClientSession:
+    """Возвращает переиспользуемую aiohttp-сессию."""
+    global _SESSION
+    if _SESSION is None or _SESSION.closed:
+        _SESSION = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15))
+    return _SESSION
+
+
+async def close_http_session() -> None:
+    """Корректно закрывает HTTP-сессию при остановке бота."""
+    global _SESSION
+    if _SESSION is not None and not _SESSION.closed:
+        await _SESSION.close()
+    _SESSION = None
+
+
+# -------------------- КОНСТРУКТОРЫ ТЕКСТА, БЛОКОВ И КНОПОК --------------------
+
+def rt_bold(text: Any) -> Dict[str, str]:
+    return {"type": "bold", "text": str(text)}
 
 
 def rt_italic(text: Any) -> Dict[str, str]:
@@ -137,7 +161,7 @@ def esc(text: Any) -> str:
     return html.escape(str(text or ""))
 
 
-# -------------------- ВСПОМОГАТЕЛЬНЫЙ РЕНДЕР HTML И КОМПАКТНЫХ <pre>-ТАБЛИЦ --------------------
+# -------------------- РЕНДЕР HTML, НАТИВНЫХ ТАБЛИЦ И НИЖНИХ КНОПОК --------------------
 
 def _rt_to_html(node: Any) -> str:
     if isinstance(node, list):
@@ -188,7 +212,7 @@ def _render_table_as_clean_lines(blk: Dict[str, Any]) -> str:
 
 
 def _table_to_rich_paragraph(blk: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Преобразует не-табличный блок данных в аккуратный rich-параграф (без рамок)."""
+    """Преобразует не-табличный блок данных в аккуратный rich-параграф без рамок."""
     cells: List[List[Dict[str, Any]]] = blk.get("cells") or []
     if not cells:
         return None
@@ -400,201 +424,6 @@ async def send_rich_screen(
     await msg_obj.answer(fb_text, parse_mode="HTML", reply_markup=reply_kb if reply_kb is not None else inline_kb)
 
 
-
-def _strip_wide_emojis(text: str) -> str:
-    """Убирает эмодзи внутри <pre>-таблиц, чтобы колонки не разъезжались на мобильном экране."""
-    cleaned = _INVISIBLE_RE.sub("", text)
-    out: List[str] = []
-    for ch in cleaned:
-        cat = unicodedata.category(ch)
-        if ord(ch) > 0x2600 and cat in ("So", "Sk"):
-            continue
-        out.append(ch)
-    return " ".join("".join(out).split())
-
-
-def _truncate(text: str, max_len: int) -> str:
-    if len(text) <= max_len:
-        return text
-    if max_len <= 1:
-        return text[:max_len]
-    return text[: max_len - 1] + "…"
-
-
-def _render_compact_pre_table(cells: List[List[Dict[str, Any]]]) -> str:
-    """Рендерит компактную выровненную моноширинную таблицу (ширина <= 36 симв. под мобильный Telegram)."""
-    if not cells:
-        return ""
-
-    plain_rows: List[Tuple[bool, List[Tuple[str, str]]]] = []
-    ncols = 0
-    for row in cells:
-        is_hdr = bool(row and row[0].get("is_header"))
-        parsed = [(_strip_wide_emojis(_rt_to_plain(c.get("text", ""))), str(c.get("align", "left"))) for c in row]
-        ncols = max(ncols, len(parsed))
-        plain_rows.append((is_hdr, parsed))
-
-    if ncols == 0:
-        return ""
-
-    # Подбираем разумные лимиты ширины колонок, чтобы таблица помещалась на экран телефона без переносов
-    if ncols == 2:
-        max_caps = [18, 16]
-    elif ncols == 3:
-        max_caps = [11, 14, 9]
-    else:
-        per_c = max(6, 34 // ncols)
-        max_caps = [per_c] * ncols
-
-    widths = [1] * ncols
-    for _, prow in plain_rows:
-        for i in range(min(ncols, len(prow))):
-            txt = _truncate(prow[i][0], max_caps[i])
-            if len(txt) > widths[i]:
-                widths[i] = len(txt)
-
-    out_lines: List[str] = []
-    for r_idx, (is_hdr, prow) in enumerate(plain_rows):
-        formatted_cols: List[str] = []
-        for i in range(ncols):
-            txt, align = prow[i] if i < len(prow) else ("", "left")
-            txt = _truncate(txt, widths[i])
-            if align == "right":
-                formatted_cols.append(txt.rjust(widths[i]))
-            else:
-                formatted_cols.append(txt.ljust(widths[i]))
-        out_lines.append("  ".join(formatted_cols).rstrip())
-        if is_hdr and r_idx == 0:
-            out_lines.append("-" * min(36, sum(widths) + 2 * (ncols - 1)))
-
-    return f"<pre>{html.escape(chr(10).join(out_lines))}</pre>"
-
-
-def _render_table_as_clean_lines(blk: Dict[str, Any]) -> str:
-    """Рендерит блок данных как чистый читаемый HTML-список без таблиц и рамок."""
-    cells: List[List[Dict[str, Any]]] = blk.get("cells") or []
-    if not cells:
-        return ""
-
-    has_header = bool(cells and cells[0] and cells[0][0].get("is_header"))
-    data_rows = cells[1:] if has_header else cells
-    if not data_rows:
-        return ""
-
-    lines: List[str] = []
-    for row in data_rows:
-        parts = [_rt_to_html(c.get("text", "")).strip() for c in row]
-        non_empty = [p for p in parts if p]
-        if not non_empty:
-            continue
-        if len(parts) == 2 and not has_header:
-            # Формат ключ-значение: без лишних маркеров и рамок
-            lines.append(f"{parts[0]}: {parts[1]}")
-        elif len(parts) == 2:
-            lines.append(f"• {parts[0]} — {parts[1]}")
-        elif len(parts) == 3:
-            # Убираем пустой прочерк в последней колонке
-            if parts[2] in ("-", "—", ""):
-                lines.append(f"• {parts[0]} — {parts[1]}")
-            else:
-                lines.append(f"• {parts[0]} — {parts[1]} · {parts[2]}")
-        else:
-            lines.append("• " + " · ".join(non_empty))
-
-    return "\n".join(lines)
-
-
-def blocks_to_message(blocks: Sequence[Dict[str, Any]]) -> Tuple[str, Optional[InlineKeyboardMarkup]]:
-    """
-    Преобразует блоки экрана в:
-      1) чистый HTML-текст сообщения (без лишних таблиц; <pre>-таблицы только для избранных экранов);
-      2) стандартную клавиатуру `InlineKeyboardMarkup` ПОД сообщением.
-    """
-    sections: List[str] = []
-    kb_rows: List[List[InlineKeyboardButton]] = []
-
-    for blk in blocks:
-        btype = blk.get("type")
-        if btype == "paragraph":
-            txt = _rt_to_html(blk.get("text", "")).strip()
-            if txt:
-                sections.append(txt)
-        elif btype == "table":
-            if blk.get("use_table"):
-                tbl_html = _render_compact_pre_table(blk.get("cells") or [])
-            else:
-                tbl_html = _render_table_as_clean_lines(blk)
-            if tbl_html:
-                sections.append(tbl_html)
-        elif btype == "buttons":
-            row_btns: List[InlineKeyboardButton] = []
-            for b in blk.get("buttons") or []:
-                label = str(b.get("text") or "").strip()
-                if not label:
-                    continue
-                if b.get("url"):
-                    row_btns.append(InlineKeyboardButton(text=label, url=str(b["url"])))
-                elif b.get("callback_data"):
-                    row_btns.append(InlineKeyboardButton(text=label, callback_data=str(b["callback_data"])))
-            if row_btns:
-                kb_rows.append(row_btns)
-
-    text = "\n\n".join(sections).strip() or "🐻 Legacy FNTD"
-    markup = InlineKeyboardMarkup(inline_keyboard=kb_rows) if kb_rows else None
-    return text[:4096], markup
-
-
-# Алиас обратной совместимости
-blocks_to_fallback = blocks_to_message
-
-
-# -------------------- ОТПРАВКА И РЕДАКТИРОВАНИЕ ЭКРАНОВ --------------------
-
-async def send_rich_screen(
-    target: Union[Message, CallbackQuery],
-    blocks: Sequence[Dict[str, Any]],
-    *,
-    reply_kb: Optional[ReplyKeyboardMarkup] = None,
-    force_new: bool = False,
-) -> None:
-    """
-    Отправляет или редактирует экран стандартным HTML-сообщением,
-    всегда размещая все inline-кнопки строго ПОД сообщением.
-    """
-    text, inline_kb = blocks_to_message(blocks)
-
-    if isinstance(target, CallbackQuery) and target.message and not force_new:
-        is_media = bool(target.message.photo or target.message.document)
-        if is_media:
-            await target.message.answer(text, parse_mode="HTML", reply_markup=inline_kb)
-            try:
-                await target.message.delete()
-            except Exception:
-                pass
-            return
-
-        try:
-            await target.message.edit_text(text, parse_mode="HTML", reply_markup=inline_kb)
-        except TelegramBadRequest as exc:
-            if "message is not modified" not in str(exc).lower():
-                await target.message.answer(text, parse_mode="HTML", reply_markup=inline_kb)
-        return
-
-    msg_obj = target.message if isinstance(target, CallbackQuery) else target
-    if not msg_obj:
-        return
-
-    if reply_kb is not None:
-        if inline_kb is not None:
-            # Активируем нижнее Reply-меню коротким заголовком, а основной экран шлём сразу с inline-кнопками под ним
-            await msg_obj.answer("🐻 <b>Legacy Five Nights TD</b>", parse_mode="HTML", reply_markup=reply_kb)
-            await msg_obj.answer(text, parse_mode="HTML", reply_markup=inline_kb)
-        else:
-            await msg_obj.answer(text, parse_mode="HTML", reply_markup=reply_kb)
-    else:
-        await msg_obj.answer(text, parse_mode="HTML", reply_markup=inline_kb)
-
-
 async def send_photo_or_rich(
     target: Union[Message, CallbackQuery],
     photo_id: str,
@@ -604,7 +433,7 @@ async def send_photo_or_rich(
 ) -> None:
     """
     Показывает фото-карточку юнита/подарка с inline-кнопками под ней.
-    Если фото ещё не загружено — выводит чистый текстовый экран через `send_rich_screen`.
+    Если фото ещё не загружено — выводит текстовый экран через `send_rich_screen`.
     """
     pid = (photo_id or "").strip()
     if not pid:
