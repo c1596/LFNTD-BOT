@@ -671,24 +671,76 @@ class Database:
             return iid, serial
 
     async def set_unit_slot(self, uid: int, inst_id: int, slot: int) -> Tuple[bool, str]:
+        """Ставит юнита в слот 1..5 или снимает (0). Запрещает 2 одинаковых `unit_id` в колоде!"""
         slot = max(0, min(config.DECK_SIZE, int(slot)))
         async with self.connect() as conn:
-            r = await (await conn.execute("SELECT id FROM user_units WHERE id = ? AND user_id = ?", (inst_id, uid))).fetchone()
+            conn.row_factory = aiosqlite.Row
+            r = await (await conn.execute(
+                "SELECT id, unit_id, equip_slot FROM user_units WHERE id = ? AND user_id = ?", (inst_id, uid)
+            )).fetchone()
             if not r:
                 return False, "Юнит не найден."
+            uk = str(r["unit_id"])
             if slot > 0:
+                dup = await (await conn.execute(
+                    "SELECT id, equip_slot FROM user_units "
+                    "WHERE user_id = ? AND unit_id = ? AND equip_slot > 0 AND id != ? AND equip_slot != ?",
+                    (uid, uk, inst_id, slot),
+                )).fetchone()
+                if dup:
+                    uname = UNITS.get(uk, {"name": uk})["name"]
+                    return False, f"Юнит {uname} уже стоит в слоте {dup['equip_slot']}! Двух одинаковых башен в колоде быть не может."
                 await conn.execute("UPDATE user_units SET equip_slot = 0 WHERE user_id = ? AND equip_slot = ?", (uid, slot))
             await conn.execute("UPDATE user_units SET equip_slot = ? WHERE id = ? AND user_id = ?", (slot, inst_id, uid))
             await conn.commit()
         return True, (f"Поставлен в слот {slot}" if slot > 0 else "Снят с колоды")
 
     async def set_deck_ids(self, uid: int, inst_ids: List[int]) -> None:
-        clean = [int(x) for x in inst_ids[: config.DECK_SIZE] if int(x) > 0]
+        """Назначает слоты 1..5 с гарантированной проверкой уникальности `unit_id`."""
+        clean = [int(x) for x in inst_ids if int(x) > 0]
         async with self.connect() as conn:
+            conn.row_factory = aiosqlite.Row
             await conn.execute("UPDATE user_units SET equip_slot = 0 WHERE user_id = ?", (uid,))
-            for idx, iid in enumerate(clean, 1):
-                await conn.execute("UPDATE user_units SET equip_slot = ? WHERE id = ? AND user_id = ?", (idx, iid, uid))
+            seen_u: Set[str] = set()
+            slot = 1
+            for iid in clean:
+                if slot > config.DECK_SIZE:
+                    break
+                r = await (await conn.execute(
+                    "SELECT unit_id FROM user_units WHERE id = ? AND user_id = ?", (iid, uid)
+                )).fetchone()
+                if not r:
+                    continue
+                uk = str(r["unit_id"])
+                if uk in seen_u:
+                    continue
+                seen_u.add(uk)
+                await conn.execute("UPDATE user_units SET equip_slot = ? WHERE id = ? AND user_id = ?", (slot, iid, uid))
+                slot += 1
             await conn.commit()
+
+    async def deduplicate_user_deck(self, uid: int) -> int:
+        """Снимает дубликаты одного `unit_id`, если они остались в колоде со старой версии БД."""
+        async with self.connect() as conn:
+            conn.row_factory = aiosqlite.Row
+            rows = await (await conn.execute(
+                "SELECT id, unit_id FROM user_units WHERE user_id = ? AND equip_slot > 0 ORDER BY equip_slot ASC, id ASC",
+                (uid,),
+            )).fetchall()
+            seen: Set[str] = set()
+            to_unequip: List[int] = []
+            for r in rows:
+                uk = str(r["unit_id"])
+                if uk in seen:
+                    to_unequip.append(int(r["id"]))
+                else:
+                    seen.add(uk)
+            if to_unequip:
+                ph = ",".join("?" for _ in to_unequip)
+                await conn.execute(f"UPDATE user_units SET equip_slot = 0 WHERE user_id = ? AND id IN ({ph})", [uid, *to_unequip])
+                await conn.commit()
+            return len(to_unequip)
+
 
     async def set_unit_enchant(self, uid: int, inst_id: int, ench_key: str) -> None:
         async with self.connect() as conn:

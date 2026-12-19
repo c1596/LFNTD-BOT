@@ -24,20 +24,28 @@ USE_RICH_MESSAGES: bool = (os.getenv("USE_RICH_MESSAGES", "1").strip().lower() n
 BOT_VERSION = "v1.0"
 SEASON_NAME = "Season 1"
 
-# Базовые лимиты (уровни юнитов удалены)
+# Лимиты колоды и инвентаря (уровни юнитов удалены)
 DECK_SIZE = 5
 MAX_UNIT_LEVEL = 1
 BASE_INV_CAP = 100
 EXTRA_STORAGE_BONUS = 150
 
+# Summon, Auto Summon и Энчанты
 SUMMON_COST_1 = 100
 SUMMON_COST_10 = 900
+SUMMON_COST_50 = 4_500
 SECRET_PITY_MAX = 500
 SHINY_CHANCE_PCT = 2.0
 ENCHANT_COST_SOULS = 1
+ENCHANT_AUTOROLL_MAX = 100
 
-BATTLE_CD_SEC = 7.0
-AFK_MAX_MINUTES = 60
+AUTO_SUMMON_CD_NORMAL = 2.5
+AUTO_SUMMON_CD_QUICK = 1.2
+AUTO_SUMMON_MAX_MINUTES = 15
+
+# Бои, AFK, Трейд, Рефералка
+BATTLE_CD_SEC = 6.0
+AFK_MAX_MINUTES = 120
 TRADE_MIN_WINS = 5
 REF_ACTIVATE_WINS = 3
 

@@ -14,12 +14,21 @@ RARITIES: Dict[str, Dict[str, Any]] = {
 }
 
 ATK_TYPE_LABELS: Dict[str, str] = {
-    "Single":     "Single (1 цель)",
-    "Dual":       "Dual (2 выстрела)",
-    "Continuous": "Continuous (очередь)",
-    "Splash":     "Splash (2 цели)",
-    "AOE":        "AOE (вся волна)",
-    "Booster":    "Booster (+24% DMG)",
+    "Single":     "🎯 Single (1 цель)",
+    "Dual":       "🔫 Dual (2 выстрела)",
+    "Continuous": "🔥 Continuous (очередь)",
+    "Splash":     "💥 Splash (2 цели)",
+    "AOE":        "🌀 AOE (вся волна)",
+    "Booster":    "📡 Booster (+24% DMG)",
+}
+
+ATK_TYPE_DETAILS: Dict[str, str] = {
+    "Single":     "прицельный удар по ближайшему к Базе врагу",
+    "Dual":       "2 отдельных выстрела за атаку (если 1-й убил цель — 2-й летит в следующего)",
+    "Continuous": "непрерывная очередь: лишний урон после убийства переносится на следующих врагов",
+    "Splash":     "бьёт ближайшую цель (100% урона) и соседнего врага рядом (70% урона)",
+    "AOE":        "накрывает 100% уроном сразу всех врагов внутри своего радиуса",
+    "Booster":    "не атакует сам, пассивно усиливает урон всех союзников в колоде",
 }
 
 # Все 26 юнитов v1.0 (без уровней — сразу 100% своих статов)
@@ -180,6 +189,14 @@ ENCHANTS: Dict[str, Dict[str, Any]] = {
     "shadow":            {"name": "Shadow",             "tier": 6, "w": 0.10, "dmg_pct": 100, "rng_pct": 25, "desc": "+100% DMG, +25% Range"},
 }
 
+# Цели для Авторолла энчантов: (ключ_цели, подпись, допустимые_результаты)
+ENCHANT_AUTOROLL_TARGETS: Dict[str, Tuple[str, Tuple[str, ...]]] = {
+    "boss_killer":       ("Boss Killer+",       ("boss_killer", "withered", "puppets_nightmare", "shadow")),
+    "withered":          ("Withered+",          ("withered", "puppets_nightmare", "shadow")),
+    "puppets_nightmare": ("Puppet's NM+",       ("puppets_nightmare", "shadow")),
+    "shadow":            ("🖤 Shadow (0.1%)",   ("shadow",)),
+}
+
 PRESENTS: Dict[str, Dict[str, Any]] = {
     "uncommon_present":    {"name": "Uncommon Present",      "rar": "uncommon", "ico": "🎁", "drops": [("freddy", 55.0), ("chica", 45.0)]},
     "rare_present":        {"name": "Rare Present",          "rar": "rare",     "ico": "🎁", "drops": [("foxy", 50.0), ("toy_freddy", 50.0)]},
@@ -201,28 +218,29 @@ REMNANTS: Dict[str, Dict[str, Any]] = {
     "mythic_remnant":   {"name": "Mythic Remnant",   "rar": "mythical", "ico": "🟡", "pool": ["bonnie", "golden_freddy", "balloon_boy"]},
 }
 
+# Ребаланс сложностей: 1.1 Nightmare даёт ~280 Tokens (с VIP ~350), а не 1K
 DIFFICULTIES: Dict[str, Dict[str, Any]] = {
     "easy":       {"name": "Easy",       "ico": "🟢", "hp_m": 0.65, "atk_m": 0.65, "rew_m": 0.60, "xp_m": 0.70, "crowns": 2},
     "normal":     {"name": "Normal",     "ico": "🔵", "hp_m": 1.00, "atk_m": 1.00, "rew_m": 1.00, "xp_m": 1.00, "crowns": 4},
-    "hard":       {"name": "Hard",       "ico": "🟣", "hp_m": 1.55, "atk_m": 1.40, "rew_m": 1.40, "xp_m": 1.35, "crowns": 7},
-    "impossible": {"name": "Impossible", "ico": "🟠", "hp_m": 2.35, "atk_m": 1.95, "rew_m": 1.90, "xp_m": 1.80, "crowns": 11},
-    "nightmare":  {"name": "Nightmare",  "ico": "🔴", "hp_m": 3.50, "atk_m": 2.60, "rew_m": 2.50, "xp_m": 2.40, "crowns": 16},
+    "hard":       {"name": "Hard",       "ico": "🟣", "hp_m": 1.55, "atk_m": 1.40, "rew_m": 1.30, "xp_m": 1.30, "crowns": 7},
+    "impossible": {"name": "Impossible", "ico": "🟠", "hp_m": 2.40, "atk_m": 1.95, "rew_m": 1.60, "xp_m": 1.65, "crowns": 11},
+    "nightmare":  {"name": "Nightmare",  "ico": "🔴", "hp_m": 3.60, "atk_m": 2.60, "rew_m": 2.00, "xp_m": 2.10, "crowns": 16},
 }
 DIFF_ORDER: Tuple[str, ...] = ("easy", "normal", "hard", "impossible", "nightmare")
 
 MAPS: List[Dict[str, Any]] = [
-    {"id": "1.1", "game": 1, "name": "Game 1 - Night 1", "boss": "Mangled Bonnie",        "tokens": 180, "power": 1.00, "speed": "Fast"},
-    {"id": "1.2", "game": 1, "name": "Game 1 - Night 2", "boss": "Inflated Cupcake",      "tokens": 190, "power": 1.18, "speed": "Normal"},
-    {"id": "1.3", "game": 1, "name": "Game 1 - Night 3", "boss": "Endo Freddy",           "tokens": 200, "power": 1.38, "speed": "Normal"},
-    {"id": "1.4", "game": 1, "name": "Game 1 - Night 4", "boss": "Boatswain Foxy",        "tokens": 210, "power": 1.62, "speed": "Normal"},
-    {"id": "1.5", "game": 1, "name": "Game 1 - Night 5", "boss": "Abandoned Chica",       "tokens": 220, "power": 1.90, "speed": "Normal"},
-    {"id": "1.6", "game": 1, "name": "Game 1 - Night 6", "boss": "Vengeful Gold Freddy",  "tokens": 230, "power": 2.25, "speed": "Long"},
-    {"id": "2.1", "game": 2, "name": "Game 2 - Night 1", "boss": "Salvaged Balloon Boy",  "tokens": 240, "power": 2.70, "speed": "Fast"},
-    {"id": "2.2", "game": 2, "name": "Game 2 - Night 2", "boss": "Lobotomized Bonnie",    "tokens": 250, "power": 3.25, "speed": "Long"},
-    {"id": "2.3", "game": 2, "name": "Game 2 - Night 3", "boss": "Dreadful Chica",        "tokens": 250, "power": 3.85, "speed": "Slow"},
-    {"id": "2.4", "game": 2, "name": "Game 2 - Night 4", "boss": "Psycho Mangle",         "tokens": 260, "power": 4.55, "speed": "Fast"},
-    {"id": "2.5", "game": 2, "name": "Game 2 - Night 5", "boss": "Corrupted Soul Freddy", "tokens": 270, "power": 5.35, "speed": "Long"},
-    {"id": "2.6", "game": 2, "name": "Game 2 - Night 6", "boss": "Enraged Marionette",    "tokens": 280, "power": 6.30, "speed": "Boss"},
+    {"id": "1.1", "game": 1, "name": "Game 1 - Night 1", "boss": "Mangled Bonnie",        "tokens": 140, "power": 1.00, "speed": "Fast"},
+    {"id": "1.2", "game": 1, "name": "Game 1 - Night 2", "boss": "Inflated Cupcake",      "tokens": 148, "power": 1.18, "speed": "Normal"},
+    {"id": "1.3", "game": 1, "name": "Game 1 - Night 3", "boss": "Endo Freddy",           "tokens": 155, "power": 1.38, "speed": "Normal"},
+    {"id": "1.4", "game": 1, "name": "Game 1 - Night 4", "boss": "Boatswain Foxy",        "tokens": 162, "power": 1.62, "speed": "Normal"},
+    {"id": "1.5", "game": 1, "name": "Game 1 - Night 5", "boss": "Abandoned Chica",       "tokens": 170, "power": 1.90, "speed": "Normal"},
+    {"id": "1.6", "game": 1, "name": "Game 1 - Night 6", "boss": "Vengeful Gold Freddy",  "tokens": 180, "power": 2.25, "speed": "Long"},
+    {"id": "2.1", "game": 2, "name": "Game 2 - Night 1", "boss": "Salvaged Balloon Boy",  "tokens": 185, "power": 2.70, "speed": "Fast"},
+    {"id": "2.2", "game": 2, "name": "Game 2 - Night 2", "boss": "Lobotomized Bonnie",    "tokens": 192, "power": 3.25, "speed": "Long"},
+    {"id": "2.3", "game": 2, "name": "Game 2 - Night 3", "boss": "Dreadful Chica",        "tokens": 198, "power": 3.85, "speed": "Slow"},
+    {"id": "2.4", "game": 2, "name": "Game 2 - Night 4", "boss": "Psycho Mangle",         "tokens": 205, "power": 4.55, "speed": "Fast"},
+    {"id": "2.5", "game": 2, "name": "Game 2 - Night 5", "boss": "Corrupted Soul Freddy", "tokens": 212, "power": 5.35, "speed": "Long"},
+    {"id": "2.6", "game": 2, "name": "Game 2 - Night 6", "boss": "Enraged Marionette",    "tokens": 220, "power": 6.30, "speed": "Boss"},
 ]
 MAP_BY_ID: Dict[str, Dict[str, Any]] = {m["id"]: m for m in MAPS}
 MAP_ORDER: List[str] = [m["id"] for m in MAPS]
@@ -298,7 +316,7 @@ def _build_season1_pass() -> List[Dict[str, Any]]:
 
 SEASON1_PASS: List[Dict[str, Any]] = _build_season1_pass()
 BP_XP_PER_LEVEL = 80
-BP_SKIP_SOULS = 6
+BP_SKIP_SOULS = 8
 
 PLAYTIME_GIFTS: List[Tuple[int, int, str, str, int, str]] = [
     (1,     0, "present", "uncommon_present",    1, "1x Uncommon Present"),
@@ -315,37 +333,37 @@ PLAYTIME_GIFTS: List[Tuple[int, int, str, str, int, str]] = [
     (12, 7200, "present", "exclusive_present_1", 1, "1x Exclusive Present"),
 ]
 
-# Геймпассы (дороже, VIP +20% XP идёт в Season Pass!)
+# Геймпассы (дороже в 👻 Souls, чтобы покупались не за 20 минут)
 GAMEPASSES: Dict[str, Dict[str, Any]] = {
     "vip": {
-        "name": "VIP", "ico": "👑", "stars": 350, "souls": 350,
+        "name": "VIP", "ico": "👑", "stars": 350, "souls": 500,
         "desc": "Тег [VIP], +25% Tokens с каток, +20% Season Pass XP",
     },
     "double_luck": {
-        "name": "2x Luck", "ico": "🍀", "stars": 450, "souls": 500,
+        "name": "2x Luck", "ico": "🍀", "stars": 450, "souls": 750,
         "desc": "x2 шанс на Mythical, Secret и Nightmare в Summon",
     },
     "quick_open": {
-        "name": "Quick Open", "ico": "⚡", "stars": 180, "souls": 180,
-        "desc": "Мгновенное открытие Summon и подарков x10",
+        "name": "Quick Open", "ico": "⚡", "stars": 180, "souls": 280,
+        "desc": "Ускоренный Auto Summon (1.2с) и открытие подарков x10",
     },
     "extra_storage": {
-        "name": "Extra Storage", "ico": "🎒", "stars": 200, "souls": 220,
+        "name": "Extra Storage", "ico": "🎒", "stars": 200, "souls": 320,
         "desc": "+150 слотов инвентаря юнитов",
     },
     "premium_pass": {
-        "name": "Premium Pass S1", "ico": "🎟", "stars": 490, "souls": 450,
+        "name": "Premium Pass S1", "ico": "🎟", "stars": 490, "souls": 650,
         "desc": "Верхняя ветка Season 1 (Rockin Bonnie, Plane Boy, +20% Season Pass XP)",
     },
 }
 
-# Новые паки в Магазине (включая OP Starter Pack и Exclusive Pack со скринов!)
+# Строго 2 пака пользователя со скриншотов
 PACKS: Dict[str, Dict[str, Any]] = {
     "op_starter": {
         "name": "OP Starter Pack",
         "ico": "🏴‍☠️",
         "stars": 150,
-        "souls": 160,
+        "souls": 260,
         "one_time": True,
         "unit": "pirate_withered_foxy",
         "presents": [("pirate_foxy_present", 1)],
@@ -357,7 +375,7 @@ PACKS: Dict[str, Dict[str, Any]] = {
         "name": "Exclusive Pack (Limited)",
         "ico": "🎁",
         "stars": 950,
-        "souls": 850,
+        "souls": 1_200,
         "one_time": True,
         "unit": "withered_golden_freddy",
         "presents": [("exclusive_present_1", 5), ("golden_present", 1)],
@@ -367,20 +385,19 @@ PACKS: Dict[str, Dict[str, Any]] = {
     },
 }
 
-# Алиас совместимости
 EXCLUSIVE_PACK_SPEC: Dict[str, Any] = PACKS["excl_pack"]
 
 DAILY_QUESTS: List[Tuple[str, str, int, str, int, int, Optional[str]]] = [
-    ("dq_win",  "wins",    3, "Победить в 3 катках",     250, 1, None),
-    ("dq_sum",  "summons", 5, "Сделать 5 Summon",        200, 1, None),
-    ("dq_end",  "end_w",  10, "Пройти 10 волн Endless",  350, 2, None),
-    ("dq_ench", "ench",    2, "Зачаровать юнита 2 раза", 300, 2, "rare_present"),
+    ("dq_win",  "wins",    3, "Победить в 3 катках",     220, 1, None),
+    ("dq_sum",  "summons", 5, "Сделать 5 Summon",        180, 1, None),
+    ("dq_end",  "end_w",  10, "Пройти 10 волн Endless",  300, 1, None),
+    ("dq_ench", "ench",    2, "Зачаровать юнита 2 раза", 250, 2, "rare_present"),
 ]
 
 WEEKLY_QUESTS: List[Tuple[str, str, int, str, int, int, Optional[str]]] = [
-    ("wq_win", "wins",   20, "Победить в 20 катках",     1_200, 5, "epic_present"),
-    ("wq_nm",  "nm_win",  5, "5 побед на Nightmare",     1_500, 8, "mythic_present"),
-    ("wq_end", "end_w",  60, "Пройти 60 волн Endless",   1_800, 10, "exclusive_present_1"),
+    ("wq_win", "wins",   20, "Победить в 20 катках",     1_000, 4, "epic_present"),
+    ("wq_nm",  "nm_win",  5, "5 побед на Nightmare",     1_300, 6, "mythic_present"),
+    ("wq_end", "end_w",  60, "Пройти 60 волн Endless",   1_500, 8, "exclusive_present_1"),
 ]
 
 DAILY_STREAK_REWARDS: List[Dict[str, Any]] = [
@@ -410,8 +427,8 @@ CLAN_MILESTONES: List[Tuple[str, int, str, Dict[str, Any]]] = [
 BADGES: List[Dict[str, Any]] = [
     {"id": "join_game",  "name": "Join The Game",   "desc": "Первый вход в игру",       "tokens": 100, "souls": 1, "present": None},
     {"id": "win_game",   "name": "Win a Game",      "desc": "Первая победа в катке",    "tokens": 200, "souls": 1, "present": "uncommon_present"},
-    {"id": "comp_game1", "name": "Complete Game 1", "desc": "Пройти карту 1.6",         "tokens": 500, "souls": 3, "present": "endo_present"},
-    {"id": "comp_game2", "name": "Complete Game 2", "desc": "Пройти карту 2.6",         "tokens": 800, "souls": 5, "present": "puppet_present"},
+    {"id": "comp_game1", "name": "Complete Game 1", "desc": "Пройти карту 1.6",         "tokens": 450, "souls": 3, "present": "endo_present"},
+    {"id": "comp_game2", "name": "Complete Game 2", "desc": "Пройти карту 2.6",         "tokens": 700, "souls": 5, "present": "puppet_present"},
 ]
 BADGE_BY_ID: Dict[str, Dict[str, Any]] = {b["id"]: b for b in BADGES}
 
@@ -422,7 +439,7 @@ INITIAL_PROMOS: List[Tuple[str, str, int, str]] = [
     ("OG",       "title",    1, "[OG]"),
 ]
 
-# Апдейт-лог намеренно оставлен без изменений (только базовый v1.0)
+# В /updatelog намеренно ничего нового не добавляем
 INITIAL_UPDATE_LOGS: List[Tuple[str, str, str]] = [
     (
         "v1.0",
