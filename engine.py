@@ -1,4 +1,4 @@
-"""Игровой и боевой движок Legacy Five Nights TD (v1.0 — Хардкор-баланс)."""
+"""Игровой и боевой движок Legacy FNTD: без уровней юнитов, без Overclock, с анти-автокликером."""
 
 from __future__ import annotations
 
@@ -24,10 +24,8 @@ from data_fntd import (
 )
 from database import db
 
-# Длительность одного боевого хода в секундах (точная система дробного КД)
 TURN_DURATION_SEC = 3.0
 
-# Базовый КД (в секундах) каждого юнита: DMG за выстрел = DPS * base_cd
 UNIT_BASE_CD: Dict[str, float] = {
     "freddy":                 2.0,
     "chica":                  2.5,
@@ -61,10 +59,26 @@ LAST_ACTIVE_TS: Dict[int, float] = {}
 LAST_BATTLE_END: Dict[int, float] = {}
 ACTIVE_BATTLES: Dict[int, Dict[str, Any]] = {}
 
+# Анти-автокликер (мягкая проверка без ложных банов)
+MACRO_LAST_TAP: Dict[int, float] = {}
+MACRO_STREAK: Dict[int, int] = {}
+MACRO_PENDING: Dict[int, Dict[str, Any]] = {}
+
+_MACRO_CHOICES: Tuple[Tuple[str, str], ...] = (
+    ("freddy", "🐻 Freddy"),
+    ("chica",  "🐥 Chica"),
+    ("foxy",   "🦊 Foxy"),
+    ("bonnie", "🐰 Bonnie"),
+    ("puppet", "🎭 Puppet"),
+)
+
 
 def reset_runtime_caches() -> None:
     LAST_BATTLE_END.clear()
     ACTIVE_BATTLES.clear()
+    MACRO_LAST_TAP.clear()
+    MACRO_STREAK.clear()
+    MACRO_PENDING.clear()
 
 
 def touch_player(uid: int) -> None:
@@ -85,8 +99,7 @@ def get_online_uids() -> List[int]:
 
 
 def get_battle_cd_left(uid: int) -> float:
-    cd = max(6.0, float(config.BATTLE_CD_SEC))
-    return max(0.0, cd - (time.monotonic() - LAST_BATTLE_END.get(uid, 0.0)))
+    return max(0.0, float(config.BATTLE_CD_SEC) - (time.monotonic() - LAST_BATTLE_END.get(uid, 0.0)))
 
 
 def parse_json_list(raw: Any) -> List[str]:
@@ -102,6 +115,71 @@ def has_gp(u: Optional[Dict[str, Any]], gp_key: str) -> bool:
         return False
     return gp_key in parse_json_list(u.get("gamepasses_json"))
 
+
+# -------------------- 🛡 АНТИ-АВТОКЛИКЕР --------------------
+
+def get_macro_challenge(uid: int) -> Optional[Dict[str, Any]]:
+    ch = MACRO_PENDING.get(uid)
+    if not ch:
+        return None
+    if (time.monotonic() - float(ch.get("ts", 0.0))) > 600.0:
+        MACRO_PENDING.pop(uid, None)
+        return None
+    return ch
+
+
+def _spawn_macro_challenge(uid: int) -> Dict[str, Any]:
+    picked = random.sample(_MACRO_CHOICES, 3)
+    ans_k, ans_lbl = random.choice(picked)
+    ch = {"answer": ans_k, "answer_lbl": ans_lbl, "choices": picked, "ts": time.monotonic()}
+    MACRO_PENDING[uid] = ch
+    return ch
+
+
+def solve_macro_challenge(uid: int, chosen: str) -> Tuple[bool, str]:
+    ch = MACRO_PENDING.get(uid)
+    if not ch:
+        return True, "Проверка уже пройдена."
+    if chosen == ch["answer"]:
+        MACRO_PENDING.pop(uid, None)
+        MACRO_STREAK[uid] = 0
+        MACRO_LAST_TAP[uid] = time.monotonic()
+        return True, "✅ Проверка пройдена! Можно продолжать играть."
+    _spawn_macro_challenge(uid)
+    return False, "Неверно! Выберите указанного аниматроника."
+
+
+async def check_anti_macro(uid: int, context: str = "action") -> Tuple[bool, str, bool]:
+    """
+    Возвращает `(ok, error_msg, show_challenge)`:
+      • Блокирует спам быстрее `0.35с` (анти-кликер).
+      • После `35` быстрых действий подряд без 12с паузы ставит проверку 1 из 3 аниматроников.
+    """
+    if get_macro_challenge(uid):
+        return False, "Пройдите проверку анти-автокликера на экране.", True
+
+    now_m = time.monotonic()
+    prev = MACRO_LAST_TAP.get(uid, 0.0)
+    delta = now_m - prev
+    if prev > 0 and delta < float(config.MACRO_MIN_INTERVAL_SEC):
+        return False, "⏳ Слишком быстро! Подождите долю секунды.", False
+
+    MACRO_LAST_TAP[uid] = now_m
+    if delta > 12.0:
+        MACRO_STREAK[uid] = 1
+    else:
+        MACRO_STREAK[uid] = MACRO_STREAK.get(uid, 0) + 1
+
+    if MACRO_STREAK[uid] >= int(config.MACRO_CHECK_ACTIONS):
+        MACRO_STREAK[uid] = 0
+        _spawn_macro_challenge(uid)
+        await db.log_player(uid, "macro", f"Проверка анти-автокликера ({context}, {config.MACRO_CHECK_ACTIONS} кликов)")
+        return False, "🛡 Проверка активности: выберите нужного аниматроника.", True
+
+    return True, "", False
+
+
+# -------------------- СЕРВЕРНЫЕ БУСТЫ И СТАТЫ ЮНИТОВ (БЕЗ УРОВНЕЙ!) --------------------
 
 def get_server_boosts() -> Dict[str, Any]:
     now = int(time.time())
@@ -128,14 +206,14 @@ def get_player_bonuses(u: Dict[str, Any], ref_active: int = 0) -> Dict[str, Any]
 
     inv_cap = config.BASE_INV_CAP + (config.EXTRA_STORAGE_BONUS if "extra_storage" in gps else 0)
     tokens_mult = (1.25 if "vip" in gps else 1.0) * friends_mult * srv["tokens"]
-    xp_mult = (1.20 if "vip" in gps else 1.0) * srv["xp"]
+    bp_xp_mult = (1.0 + (0.20 if "vip" in gps else 0.0) + (0.20 if "premium_pass" in gps else 0.0)) * srv["xp"]
     luck_mult = (2.0 if "double_luck" in gps else 1.0) * srv["luck"]
     souls_mult = srv["souls"]
 
     return {
         "inv_cap": inv_cap,
         "tokens_mult": tokens_mult,
-        "xp_mult": xp_mult,
+        "xp_mult": bp_xp_mult,
         "luck_mult": luck_mult,
         "souls_mult": souls_mult,
         "friends_pct": int(round((friends_mult - 1.0) * 100)),
@@ -146,8 +224,6 @@ def get_player_bonuses(u: Dict[str, Any], ref_active: int = 0) -> Dict[str, Any]
         "gamepasses": gps,
     }
 
-
-# -------------------- РАСЧЁТ СТАТОВ ЮНИТА (DMG, CD, DPS, RANGE) --------------------
 
 def get_deck_booster_pct(deck: List[Dict[str, Any]]) -> float:
     best = 0.0
@@ -164,16 +240,13 @@ def get_deck_booster_pct(deck: List[Dict[str, Any]]) -> float:
 
 
 def calc_unit_stats(unit_row: Dict[str, Any], booster_pct: float = 0.0) -> Dict[str, Any]:
+    """Точные статы юнита (без уровней): сразу 100% реального DPS, КД и Range + Shiny/Энчант/Бустер."""
     uid_k = str(unit_row["unit_id"])
     m = UNITS.get(uid_k)
     if not m:
         return {"dmg": 0, "cd": 2.0, "dps": 0.0, "range": 15.0, "atk_type": "Single", "boss_pct": 0.0, "crit_ch": 0.05}
 
-    lv = max(1, min(config.MAX_UNIT_LEVEL, int(unit_row.get("level") or 1)))
-    # Уровень реально решает: на 1 ур. 40% от макс. силы, на 25 ур. — 100%!
-    lvl_ratio = 0.40 + 0.60 * ((lv - 1) / max(1, config.MAX_UNIT_LEVEL - 1))
     shiny_m = 1.25 if int(unit_row.get("is_shiny") or 0) == 1 else 1.0
-
     ek = str(unit_row.get("enchant") or "")
     em = ENCHANTS.get(ek) or {}
     dmg_ench_m = 1.0 + float(em.get("dmg_pct", 0)) / 100.0
@@ -193,7 +266,7 @@ def calc_unit_stats(unit_row: Dict[str, Any], booster_pct: float = 0.0) -> Dict[
         }
 
     base_cd = float(UNIT_BASE_CD.get(uid_k, 2.5))
-    base_dmg = float(m["max_dps"]) * lvl_ratio * base_cd
+    base_dmg = float(m["max_dps"]) * base_cd
     boost_m = 1.0 + max(0.0, float(booster_pct)) / 100.0
     eff_dmg = max(1, int(round(base_dmg * shiny_m * dmg_ench_m * boost_m)))
     eff_cd = round(max(0.35, base_cd * (1.0 - cd_reduc)), 2)
@@ -234,14 +307,13 @@ def fmt_unit_label(u_row: Dict[str, Any], short: bool = False) -> str:
     m = UNITS.get(str(u_row["unit_id"]), {"name": str(u_row["unit_id"]), "rar": "uncommon"})
     r_ico = RARITIES.get(m["rar"], RARITIES["uncommon"])["ico"]
     sh = "✨" if int(u_row.get("is_shiny") or 0) else ""
-    lv = int(u_row.get("level") or 1)
     if short:
-        return f"{r_ico}{sh}{m['name'][:12]}"
+        return f"{r_ico}{sh}{m['name'][:13]}"
     ek = str(u_row.get("enchant") or "")
     e_tag = f" [{ENCHANTS[ek]['name']}]" if ek in ENCHANTS else ""
     sn = f" #{int(u_row['serial_num']):04d}" if int(u_row.get("serial_num") or 0) > 0 else ""
     lck = " 🔒" if int(u_row.get("is_locked") or 0) else ""
-    return f"{r_ico}{sh} {m['name']} L.{lv}{sn}{e_tag}{lck}"
+    return f"{r_ico}{sh} {m['name']}{sn}{e_tag}{lck}"
 
 
 async def equip_best_deck(uid: int) -> Tuple[int, float]:
@@ -254,7 +326,7 @@ async def equip_best_deck(uid: int) -> Tuple[int, float]:
 
     chosen: List[Dict[str, Any]] = []
     if boosters and len(attackers) >= 2:
-        boosters.sort(key=lambda x: (int(x.get("is_shiny") or 0), int(x.get("level") or 1)), reverse=True)
+        boosters.sort(key=lambda x: int(x.get("is_shiny") or 0), reverse=True)
         chosen.append(boosters[0])
         chosen.extend(attackers[: config.DECK_SIZE - 1])
     else:
@@ -270,13 +342,16 @@ async def equip_best_deck(uid: int) -> Tuple[int, float]:
 # -------------------- SUMMON, PRESENTS, REMNANTS И ЭНЧАНТЫ --------------------
 
 async def roll_summon(uid: int, qty: int = 1) -> Tuple[bool, str, Dict[str, Any]]:
+    ok_m, err_m, is_ch = await check_anti_macro(uid, "summon")
+    if not ok_m:
+        return False, err_m, {"macro": is_ch}
+
     qty = 10 if int(qty) >= 10 else 1
     cost = config.SUMMON_COST_10 if qty == 10 else config.SUMMON_COST_1
     u = await db.get_user(uid)
     if not u:
         return False, "Игрок не найден.", {}
-    ref_act = await db.get_ref_active_count(uid)
-    bon = get_player_bonuses(u, ref_active=ref_act)
+    bon = get_player_bonuses(u, ref_active=await db.get_ref_active_count(uid))
 
     cur_units = await db.get_units(uid)
     if len(cur_units) >= bon["inv_cap"]:
@@ -290,12 +365,10 @@ async def roll_summon(uid: int, qty: int = 1) -> Tuple[bool, str, Dict[str, Any]
     luck = float(bon["luck_mult"])
 
     r_keys = list(RARITIES.keys())
-    r_weights: List[float] = []
-    for rk in r_keys:
-        bw = float(RARITIES[rk]["summon_w"])
-        if rk in ("mythical", "secret", "nightmare"):
-            bw *= luck
-        r_weights.append(bw)
+    r_weights = [
+        float(RARITIES[rk]["summon_w"]) * (luck if rk in ("mythical", "secret", "nightmare") else 1.0)
+        for rk in r_keys
+    ]
 
     await db.add_currency(uid, tokens=-cost)
 
@@ -313,18 +386,12 @@ async def roll_summon(uid: int, qty: int = 1) -> Tuple[bool, str, Dict[str, Any]
             if rar_pick in ("secret", "nightmare"):
                 pity = 0
 
-        pool = [k for k, m in UNITS.items() if m["rar"] == rar_pick and m.get("in_summon")]
-        if not pool:
-            pool = ["freddy"]
+        pool = [k for k, m in UNITS.items() if m["rar"] == rar_pick and m.get("in_summon")] or ["freddy"]
         featured = banner.get(rar_pick)
-        if featured in pool and len(pool) > 1 and random.random() < 0.65:
-            picked_uid = featured
-        else:
-            picked_uid = random.choice(pool)
+        picked_uid = featured if (featured in pool and len(pool) > 1 and random.random() < 0.65) else random.choice(pool)
 
         sh = 1 if (random.random() * 100.0) < config.SHINY_CHANCE_PCT else 0
         should_del = (rar_pick in auto_del) and (rar_pick in ("uncommon", "rare", "epic")) and (sh == 0)
-
         if should_del:
             del_cnt += 1
             results.append({"unit_id": picked_uid, "shiny": 0, "serial": 0, "deleted": True})
@@ -332,22 +399,22 @@ async def roll_summon(uid: int, qty: int = 1) -> Tuple[bool, str, Dict[str, Any]
             _, sn = await db.add_unit(uid, picked_uid, is_shiny=sh)
             results.append({"unit_id": picked_uid, "shiny": sh, "serial": sn, "deleted": False})
             if rar_pick in ("secret", "nightmare"):
-                m = UNITS[picked_uid]
-                lbl = f"{RARITIES[rar_pick]['ico']}{'✨' if sh else ''} {m['name']} #{sn:04d}"
+                lbl = f"{RARITIES[rar_pick]['ico']}{'✨' if sh else ''} {UNITS[picked_uid]['name']} #{sn:04d}"
                 rare_hits.append(lbl)
                 await db.log_player(uid, rar_pick, f"Выбил {lbl} из Summon")
 
     await db.update_user(uid, pity_secret=pity)
     await db.inc_quest(uid, "summons", qty)
-    return True, f"Summon x{qty} завершён (-{cost:,} Tokens)", {
-        "results": results,
-        "rare_hits": rare_hits,
-        "deleted": del_cnt,
-        "pity": pity,
+    return True, f"Summon x{qty} (-{cost:,} Tokens)", {
+        "results": results, "rare_hits": rare_hits, "deleted": del_cnt, "pity": pity,
     }
 
 
 async def open_present_or_remnant(uid: int, item_key: str, qty: int = 1) -> Tuple[bool, str, Dict[str, Any]]:
+    ok_m, err_m, is_ch = await check_anti_macro(uid, "present")
+    if not ok_m:
+        return False, err_m, {"macro": is_ch}
+
     u = await db.get_user(uid)
     if not u:
         return False, "Игрок не найден.", {}
@@ -362,13 +429,10 @@ async def open_present_or_remnant(uid: int, item_key: str, qty: int = 1) -> Tupl
     is_remnant = item_key in REMNANTS
     if not is_present and not is_remnant:
         return False, "Предмет не найден.", {}
-
     if not await db.consume_present(uid, item_key, qty):
         return False, f"У вас недостаточно предметов для открытия x{qty}.", {}
 
-    results: List[Dict[str, Any]] = []
-    rare_hits: List[str] = []
-
+    results, rare_hits = [], []
     for _ in range(qty):
         if is_present:
             drops = PRESENTS[item_key]["drops"]
@@ -387,14 +451,14 @@ async def open_present_or_remnant(uid: int, item_key: str, qty: int = 1) -> Tupl
     have_ex1, sb_cl = await db.get_exclusive1_progress(uid)
     sb_ready = (len(have_ex1) == len(EXCLUSIVE_1_REQUIRED)) and (not sb_cl)
     item_name = PRESENTS[item_key]["name"] if is_present else REMNANTS[item_key]["name"]
-    return True, f"Открыто {item_name} x{qty}", {
-        "results": results,
-        "rare_hits": rare_hits,
-        "sb_ready": sb_ready,
-    }
+    return True, f"Открыто {item_name} x{qty}", {"results": results, "rare_hits": rare_hits, "sb_ready": sb_ready}
 
 
 async def roll_unit_enchant(uid: int, inst_id: int) -> Tuple[bool, str, str]:
+    ok_m, err_m, is_ch = await check_anti_macro(uid, "enchant")
+    if not ok_m:
+        return False, err_m, "__MACRO__" if is_ch else ""
+
     u = await db.get_user(uid)
     if not u:
         return False, "Игрок не найден.", ""
@@ -420,7 +484,7 @@ async def roll_unit_enchant(uid: int, inst_id: int) -> Tuple[bool, str, str]:
     return True, f"Выпал энчант: {em['name']} ({em['desc']})", picked
 
 
-# -------------------- ХАРДКОР БОЕВОЙ ДВИЖОК (3С ХОДЫ, КД, RANGE, АРХЕТИПЫ ВРАГОВ) --------------------
+# -------------------- ПЕРЕРАБОТАННЫЙ БОЕВОЙ ДВИЖОК (БЕЗ OVERCLOCK, АВТО-БОИ) --------------------
 
 _WAVE_ENEMY_NAMES: Dict[int, Tuple[str, ...]] = {
     1: ("Zombie Freddy", "Zombie Bonnie", "Zombie Chica", "Pirate Foxy"),
@@ -437,36 +501,28 @@ def _build_wave_enemies(
     diff_key: str = "normal",
     map_speed: str = "Normal",
 ) -> List[Dict[str, Any]]:
-    """
-    Генерирует сложную волну врагов с архетипами:
-      • Normal   — базовый враг (1.25 м/с, 22 урона Базе)
-      • Sprinter — быстрый враг (1.95 м/с — наказывает колоды с низким Range!)
-      • Armored  — бронированный танк (HP x1.65, -20% входящего не-крит урона, 34 урона Базе)
-      • Boss     — жирный босс с 50% резистом к оглушению и 75 урона по Базе!
-    """
     names = _WAVE_ENEMY_NAMES.get(game_num, _WAVE_ENEMY_NAMES[1])
     hard_plus = diff_key in ("hard", "impossible", "nightmare")
-    # Быстрые карты стартуют ближе к Базе -> высокий прессинг!
     base_start = 24.0 if map_speed == "Fast" else (30.0 if map_speed in ("Slow", "Long") else 27.0)
     enemies: List[Dict[str, Any]] = []
 
     if is_boss_wave:
-        guard_hp = max(55, int(round(140 * scale)))
-        armor_hp = max(85, int(round(215 * scale)))
-        boss_hp = max(240, int(round(620 * scale)))
+        guard_hp = max(70, int(round(145 * scale)))
+        armor_hp = max(110, int(round(220 * scale)))
+        boss_hp = max(310, int(round(640 * scale)))
         enemies.append({
-            "name": f"Sprint {names[0]}", "hp": int(guard_hp * 0.8), "max_hp": int(guard_hp * 0.8),
+            "name": f"💨 {names[0]}", "hp": int(guard_hp * 0.8), "max_hp": int(guard_hp * 0.8),
             "dist": base_start, "speed": 1.85, "is_boss": False, "armor": 0.0,
             "base_dmg": 22, "burn": 0, "slow": 0, "stun": 0,
         })
         enemies.append({
-            "name": f"Armored {names[1]}", "hp": armor_hp, "max_hp": armor_hp,
+            "name": f"🛡 {names[1]}", "hp": armor_hp, "max_hp": armor_hp,
             "dist": base_start + 3.0, "speed": 0.95, "is_boss": False, "armor": 0.20,
             "base_dmg": 34, "burn": 0, "slow": 0, "stun": 0,
         })
         if hard_plus:
             enemies.append({
-                "name": f"Sprint {names[3]}", "hp": guard_hp, "max_hp": guard_hp,
+                "name": f"💨 {names[3]}", "hp": guard_hp, "max_hp": guard_hp,
                 "dist": base_start + 5.5, "speed": 1.95, "is_boss": False, "armor": 0.0,
                 "base_dmg": 24, "burn": 0, "slow": 0, "stun": 0,
             })
@@ -483,17 +539,14 @@ def _build_wave_enemies(
         is_sprinter = (i == cnt - 1) or (hard_plus and i == cnt - 2 and wave_idx >= 3)
         is_armored = (i == 0 and wave_idx >= 2)
         if is_armored:
-            ehp = max(45, int(round(165 * scale * wave_m)))
-            nm = f"🛡 {names[i % len(names)]}"
-            spd, arm, bd = 0.92, 0.20, 34
+            ehp = max(60, int(round(165 * scale * wave_m)))
+            nm, spd, arm, bd = f"🛡 {names[i % len(names)]}", 0.92, 0.20, 34
         elif is_sprinter:
-            ehp = max(30, int(round(88 * scale * wave_m)))
-            nm = f"💨 {names[i % len(names)]}"
-            spd, arm, bd = 1.95, 0.0, 22
+            ehp = max(40, int(round(90 * scale * wave_m)))
+            nm, spd, arm, bd = f"💨 {names[i % len(names)]}", 1.95, 0.0, 22
         else:
-            ehp = max(35, int(round(115 * scale * wave_m)))
-            nm = names[i % len(names)]
-            spd, arm, bd = 1.25, 0.0, 24
+            ehp = max(45, int(round(115 * scale * wave_m)))
+            nm, spd, arm, bd = names[i % len(names)], 1.25, 0.0, 24
         enemies.append({
             "name": nm, "hp": ehp, "max_hp": ehp,
             "dist": base_start + i * 2.4, "speed": spd,
@@ -530,16 +583,11 @@ def _build_battle_towers(deck: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any
     return towers, bp
 
 
-def create_story_battle(
-    uid: int,
-    map_id: str,
-    diff_key: str,
-    deck: List[Dict[str, Any]],
-) -> Dict[str, Any]:
+def create_story_battle(uid: int, map_id: str, diff_key: str, deck: List[Dict[str, Any]], speed: int = 2) -> Dict[str, Any]:
     m = MAP_BY_ID[map_id]
     d = DIFFICULTIES[diff_key]
-    # Хардкорная кривая: 1.1 Easy проходима стартом, но Hard/Impossible/Nightmare требуют реальной прокачки!
-    scale = 1.25 * (float(m["power"]) ** 1.85) * (float(d["hp_m"]) ** 1.55)
+    # Сбалансированная хардкор-кривая под юнитов без уровней (100% реального DPS со старта)
+    scale = 1.95 * (float(m["power"]) ** 1.55) * (float(d["hp_m"]) ** 1.42)
     towers, bp = _build_battle_towers(deck)
 
     session: Dict[str, Any] = {
@@ -558,21 +606,23 @@ def create_story_battle(
         "elapsed": 0.0,
         "base_hp": 100,
         "max_base_hp": 100,
-        "overclock_left": 0,
-        "overclock_cd": 0,
+        "speed": max(1, min(3, int(speed))),
+        "skip_req": False,
+        "quit_req": False,
+        "running": False,
         "towers": towers,
         "booster_pct": bp,
         "enemies": _build_wave_enemies(int(m["game"]), 1, scale, False, str(m["boss"]), diff_key, str(m["speed"])),
-        "logs": ["Волна 1/4 вышла на линию!"],
+        "logs": ["⚔️ Бой начался — Волна 1/4!"],
         "status": "active",
     }
     ACTIVE_BATTLES[uid] = session
     return session
 
 
-def create_endless_battle(uid: int, game_num: int, deck: List[Dict[str, Any]]) -> Dict[str, Any]:
+def create_endless_battle(uid: int, game_num: int, deck: List[Dict[str, Any]], speed: int = 2) -> Dict[str, Any]:
     game_num = 2 if int(game_num) == 2 else 1
-    base_scale = 1.65 if game_num == 1 else 5.20
+    base_scale = 2.40 if game_num == 1 else 7.20
     towers, bp = _build_battle_towers(deck)
 
     session: Dict[str, Any] = {
@@ -593,8 +643,10 @@ def create_endless_battle(uid: int, game_num: int, deck: List[Dict[str, Any]]) -
         "elapsed": 0.0,
         "base_hp": 100,
         "max_base_hp": 100,
-        "overclock_left": 0,
-        "overclock_cd": 0,
+        "speed": max(1, min(3, int(speed))),
+        "skip_req": False,
+        "quit_req": False,
+        "running": False,
         "towers": towers,
         "booster_pct": bp,
         "enemies": _build_wave_enemies(game_num, 1, base_scale, False, "Endless Overlord", "hard" if game_num == 2 else "normal", "Normal"),
@@ -608,33 +660,11 @@ def create_endless_battle(uid: int, game_num: int, deck: List[Dict[str, Any]]) -
     return session
 
 
-def trigger_overclock(uid: int) -> Tuple[bool, str]:
-    st = ACTIVE_BATTLES.get(uid)
-    if not st or st["status"] != "active":
-        return False, "Бой не активен."
-    if int(st["overclock_cd"]) > 0:
-        return False, f"Overclock на перезарядке (ещё {st['overclock_cd']} ход.)."
-    st["overclock_left"] = 2
-    st["overclock_cd"] = 4
-    st["logs"].append("⚡ OVERCLOCK активирован (+25% DMG, -15% CD на 2 хода)!")
-    return True, "⚡ Overclock включён (+25% DMG, -15% CD на 2 хода)!"
-
-
-def _apply_tower_hit(
-    tw: Dict[str, Any],
-    enemies: List[Dict[str, Any]],
-    t_mark: float,
-    oc_dmg_m: float,
-) -> Optional[str]:
-    """
-    Выстрел башни с учётом Range:
-      • Башня может бить ТОЛЬКО врагов с `dist <= tw["range"]`.
-      • Избыток Range сверх дистанции цели даёт бонус к шансу крита (+0.4% за 1м, до +15%).
-      • Крит полностью пробивает броню Armored-врагов!
-    """
+def _apply_tower_hit(tw: Dict[str, Any], enemies: List[Dict[str, Any]]) -> Tuple[int, int, bool]:
+    """Возвращает (нанесённый_урон, убийства, был_ли_крит) для чистой сводки хода."""
     in_range = [e for e in enemies if e["hp"] > 0 and float(e["dist"]) <= float(tw["range"]) + 0.01]
     if not in_range:
-        return None
+        return 0, 0, False
     in_range.sort(key=lambda e: float(e["dist"]))
 
     atk_type = str(tw["atk_type"])
@@ -646,7 +676,7 @@ def _apply_tower_hit(
         is_crit = random.random() < crit_ch
         boss_m = (1.0 + float(tw["boss_pct"]) / 100.0) if tgt.get("is_boss") else 1.0
         arm_m = 1.0 if is_crit else (1.0 - float(tgt.get("armor") or 0.0))
-        val = float(tw["dmg"]) * mult * oc_dmg_m * boss_m * arm_m * (1.45 if is_crit else 1.0) * random.uniform(0.95, 1.05)
+        val = float(tw["dmg"]) * mult * boss_m * arm_m * (1.45 if is_crit else 1.0) * random.uniform(0.95, 1.05)
         return max(1, int(round(val))), is_crit
 
     def _apply_fx(tgt: Dict[str, Any]) -> None:
@@ -655,8 +685,7 @@ def _apply_tower_hit(
         if int(tw.get("slow_pct") or 0) > 0:
             tgt["slow"] = 2
         if float(tw.get("stun_ch") or 0.0) > 0:
-            eff_st = float(tw["stun_ch"]) * (0.5 if tgt.get("is_boss") else 1.0)
-            if random.random() < eff_st:
+            if random.random() < float(tw["stun_ch"]) * (0.5 if tgt.get("is_boss") else 1.0):
                 tgt["stun"] = 1
 
     kills = 0
@@ -664,84 +693,45 @@ def _apply_tower_hit(
     had_crit = False
 
     if atk_type == "Single":
-        d, cr = _roll_dmg(lead, 1.0)
-        had_crit = cr
-        dealt = min(lead["hp"], d)
-        lead["hp"] -= dealt
-        tot_dealt += dealt
-        _apply_fx(lead)
-        if lead["hp"] <= 0:
-            kills += 1
+        d, cr = _roll_dmg(lead, 1.0); had_crit = cr
+        dealt = min(lead["hp"], d); lead["hp"] -= dealt; tot_dealt += dealt; _apply_fx(lead)
+        if lead["hp"] <= 0: kills += 1
     elif atk_type == "Dual":
         for _ in range(2):
             alive_r = [e for e in in_range if e["hp"] > 0]
-            if not alive_r:
-                break
+            if not alive_r: break
             tgt = alive_r[0]
-            d, cr = _roll_dmg(tgt, 0.50)
-            had_crit = had_crit or cr
-            dealt = min(tgt["hp"], d)
-            tgt["hp"] -= dealt
-            tot_dealt += dealt
-            _apply_fx(tgt)
-            if tgt["hp"] <= 0:
-                kills += 1
+            d, cr = _roll_dmg(tgt, 0.50); had_crit = had_crit or cr
+            dealt = min(tgt["hp"], d); tgt["hp"] -= dealt; tot_dealt += dealt; _apply_fx(tgt)
+            if tgt["hp"] <= 0: kills += 1
     elif atk_type == "Continuous":
-        d_pool, cr = _roll_dmg(lead, 1.0)
-        had_crit = cr
-        rem_d = d_pool
+        d_pool, cr = _roll_dmg(lead, 1.0); had_crit = cr; rem_d = d_pool
         for tgt in in_range:
-            if rem_d <= 0:
-                break
-            if tgt["hp"] <= 0:
-                continue
-            dealt = min(tgt["hp"], rem_d)
-            tgt["hp"] -= dealt
-            rem_d -= dealt
-            tot_dealt += dealt
-            _apply_fx(tgt)
-            if tgt["hp"] <= 0:
-                kills += 1
+            if rem_d <= 0: break
+            if tgt["hp"] <= 0: continue
+            dealt = min(tgt["hp"], rem_d); tgt["hp"] -= dealt; rem_d -= dealt; tot_dealt += dealt; _apply_fx(tgt)
+            if tgt["hp"] <= 0: kills += 1
     elif atk_type == "Splash":
         for idx_s, tgt in enumerate(in_range[:2]):
-            d, cr = _roll_dmg(tgt, 1.0 if idx_s == 0 else 0.70)
-            had_crit = had_crit or cr
-            dealt = min(tgt["hp"], d)
-            tgt["hp"] -= dealt
-            tot_dealt += dealt
-            _apply_fx(tgt)
-            if tgt["hp"] <= 0:
-                kills += 1
+            d, cr = _roll_dmg(tgt, 1.0 if idx_s == 0 else 0.70); had_crit = had_crit or cr
+            dealt = min(tgt["hp"], d); tgt["hp"] -= dealt; tot_dealt += dealt; _apply_fx(tgt)
+            if tgt["hp"] <= 0: kills += 1
     elif atk_type == "AOE":
         for tgt in in_range:
-            d, cr = _roll_dmg(tgt, 1.0)
-            had_crit = had_crit or cr
-            dealt = min(tgt["hp"], d)
-            tgt["hp"] -= dealt
-            tot_dealt += dealt
-            _apply_fx(tgt)
-            if tgt["hp"] <= 0:
-                kills += 1
+            d, cr = _roll_dmg(tgt, 1.0); had_crit = had_crit or cr
+            dealt = min(tgt["hp"], d); tgt["hp"] -= dealt; tot_dealt += dealt; _apply_fx(tgt)
+            if tgt["hp"] <= 0: kills += 1
 
-    k_s = f" 💀x{kills}" if kills else ""
-    cr_s = " 💥" if had_crit else ""
-    return f"[{t_mark:.1f}с] {tw['name'][:14]} ({atk_type}): -{fmt_num(tot_dealt)}{cr_s}{k_s}"
+    return tot_dealt, kills, had_crit
 
 
 def step_battle_turn(st: Dict[str, Any]) -> Dict[str, Any]:
+    """Один 3-секундный шаг боя с точным дробным КД и чистым понятным логом."""
     if st["status"] != "active":
         return st
 
     st["turn"] = int(st["turn"]) + 1
     st["elapsed"] = round(float(st["elapsed"]) + TURN_DURATION_SEC, 1)
-
-    oc_active = int(st["overclock_left"]) > 0
-    oc_dmg_m = 1.25 if oc_active else 1.0
-    oc_cd_m = 0.85 if oc_active else 1.0
-    if oc_active:
-        st["overclock_left"] -= 1
-    if int(st["overclock_cd"]) > 0:
-        st["overclock_cd"] -= 1
 
     enemies: List[Dict[str, Any]] = st["enemies"]
     towers: List[Dict[str, Any]] = st["towers"]
@@ -755,14 +745,13 @@ def step_battle_turn(st: Dict[str, Any]) -> Dict[str, Any]:
 
     dt = 0.1
     steps = int(round(TURN_DURATION_SEC / dt))
-    hit_summary: Dict[str, Tuple[int, float, str]] = {}
+    # Агрегируем статистику за 3с ход по имени башни, чтобы лог был чистым и понятным
+    dmg_by_tower: Dict[str, List[Any]] = {}  # name -> [tot_dmg, shots, kills, crit]
 
-    for step_i in range(1, steps + 1):
-        t_cur = round(step_i * dt, 1)
+    for _ in range(steps):
         alive = [e for e in enemies if e["hp"] > 0]
         if not alive:
             break
-
         for e in alive:
             if int(e.get("stun") or 0) > 0:
                 continue
@@ -774,22 +763,21 @@ def step_battle_turn(st: Dict[str, Any]) -> Dict[str, Any]:
                 continue
             tw["cd_left"] = max(0.0, float(tw["cd_left"]) - dt)
             if tw["cd_left"] <= 1e-6:
-                log_s = _apply_tower_hit(tw, enemies, t_cur, oc_dmg_m)
-                if log_s:
-                    eff_cd = max(0.35, float(tw["cd"]) * oc_cd_m)
-                    tw["cd_left"] = eff_cd
-                    prev = hit_summary.get(tw["name"])
-                    if prev:
-                        hit_summary[tw["name"]] = (prev[0] + 1, t_cur, log_s)
-                    else:
-                        hit_summary[tw["name"]] = (1, t_cur, log_s)
+                dealt, kills, crit = _apply_tower_hit(tw, enemies)
+                if dealt > 0:
+                    tw["cd_left"] = float(tw["cd"])
+                    rec = dmg_by_tower.setdefault(tw["name"], [0, 0, 0, False])
+                    rec[0] += dealt
+                    rec[1] += 1
+                    rec[2] += kills
+                    rec[3] = rec[3] or crit
 
         for e in enemies:
             if e["hp"] > 0 and float(e["dist"]) <= 0.001:
                 bdmg = int(e["base_dmg"])
                 st["base_hp"] = max(0, int(st["base_hp"]) - bdmg)
                 e["hp"] = 0
-                turn_logs.append(f"⚠️ [{t_cur:.1f}с] {e['name']} прорвался к Базе (-{bdmg} HP)!")
+                turn_logs.append(f"⚠️ {e['name']} прорвался к Базе (-{bdmg} HP)")
                 if st["base_hp"] <= 0:
                     st["status"] = "lost"
                     break
@@ -797,44 +785,39 @@ def step_battle_turn(st: Dict[str, Any]) -> Dict[str, Any]:
             break
 
     for e in enemies:
-        if int(e.get("slow") or 0) > 0:
-            e["slow"] -= 1
-        if int(e.get("stun") or 0) > 0:
-            e["stun"] -= 1
+        if int(e.get("slow") or 0) > 0: e["slow"] -= 1
+        if int(e.get("stun") or 0) > 0: e["stun"] -= 1
 
-    for _, (cnt, _, last_line) in hit_summary.items():
-        turn_logs.append(f"{last_line} ({cnt}x)" if cnt > 1 else last_line)
+    # Формируем чистые строки событий хода
+    for t_name, (tdmg, shots, kills, crit) in sorted(dmg_by_tower.items(), key=lambda kv: kv[1][0], reverse=True)[:3]:
+        sh_s = f" ×{shots}" if shots > 1 else ""
+        cr_s = " 💥" if crit else ""
+        kl_s = f" (💀{kills})" if kills else ""
+        turn_logs.append(f"⚔️ {t_name}{sh_s}: -{fmt_num(tdmg)}{cr_s}{kl_s}")
+
     if not turn_logs:
-        turn_logs.append("⏳ Враги ещё вне радиуса или башни заряжают КД...")
+        nearest = min((float(e["dist"]) for e in enemies if e["hp"] > 0), default=0.0)
+        turn_logs.append(f"🏃 Враги приближаются (до Базы {nearest:.1f}м), башни ждут вход в Range")
 
-    st["logs"] = turn_logs[-5:]
+    st["logs"] = turn_logs[-4:]
 
     if st["status"] == "lost":
-        st["logs"].append("💀 База разрушена (0/100 HP)!")
+        st["logs"].append("💀 База разрушена!")
         return st
 
     if not any(e["hp"] > 0 for e in enemies):
         if st["mode"] == "story":
             if int(st["wave"]) >= int(st["max_waves"]):
                 st["status"] = "won"
-                st["logs"].append(f"🏆 Босс {st['boss_name']} повержен! Победа!")
+                st["logs"].append(f"🏆 Босс {st['boss_name']} повержен!")
             else:
                 st["wave"] = int(st["wave"]) + 1
                 is_boss = int(st["wave"]) == int(st["max_waves"])
                 st["enemies"] = _build_wave_enemies(
-                    int(st["game_num"]),
-                    int(st["wave"]),
-                    float(st["scale"]),
-                    is_boss,
-                    str(st["boss_name"]),
-                    str(st.get("diff") or "normal"),
-                    str(st.get("map_speed") or "Normal"),
+                    int(st["game_num"]), int(st["wave"]), float(st["scale"]),
+                    is_boss, str(st["boss_name"]), str(st.get("diff") or "normal"), str(st.get("map_speed") or "Normal"),
                 )
-                st["logs"].append(
-                    f"🚨 ВОЛНА {st['wave']}/4: БОСС {st['boss_name']}!"
-                    if is_boss else
-                    f"➡️ Волна {st['wave']}/4 началась!"
-                )
+                st["logs"].append(f"🚨 БОСС-ВОЛНА {st['wave']}/4: {st['boss_name']}!" if is_boss else f"➡️ Волна {st['wave']}/4!")
         else:
             w_done = int(st["wave"])
             st["waves_cleared"] = w_done
@@ -849,7 +832,8 @@ def step_battle_turn(st: Dict[str, Any]) -> Dict[str, Any]:
 
             if w_done % 10 == 0:
                 st["status"] = "checkpoint"
-                st["logs"].append(f"🏁 Чекпоинт Endless: пройдено {w_done} волн! Забрать лут или рискнуть дальше?")
+                st["skip_req"] = False
+                st["logs"].append(f"🏁 Чекпоинт Endless: {w_done} волн пройдено!")
             else:
                 _spawn_next_endless_wave(st)
 
@@ -859,19 +843,16 @@ def step_battle_turn(st: Dict[str, Any]) -> Dict[str, Any]:
 def _spawn_next_endless_wave(st: Dict[str, Any]) -> None:
     st["wave"] = int(st["wave"]) + 1
     w = int(st["wave"])
-    st["scale"] = float(st["base_scale"]) * (1.0 + (w - 1) * 0.30 + ((w - 1) ** 1.55) * 0.08)
+    st["scale"] = float(st["base_scale"]) * (1.0 + (w - 1) * 0.28 + ((w - 1) ** 1.50) * 0.07)
     is_boss = (w % 5 == 0)
     st["enemies"] = _build_wave_enemies(
-        int(st["game_num"]),
-        ((w - 1) % 3) + 1,
-        float(st["scale"]),
-        is_boss,
+        int(st["game_num"]), ((w - 1) % 3) + 1, float(st["scale"]), is_boss,
         f"Endless {'Mega ' if w % 10 == 0 else ''}Boss W{w}",
         "nightmare" if w >= 20 else ("hard" if w >= 10 else "normal"),
         "Fast" if w >= 15 else "Normal",
     )
     st["status"] = "active"
-    st["logs"].append(f"➡️ Endless Волна {w} началась!")
+    st["logs"].append(f"➡️ Endless Волна {w}!")
 
 
 def continue_endless_after_checkpoint(uid: int) -> bool:
@@ -887,9 +868,7 @@ async def finalize_story_battle(uid: int, st: Dict[str, Any]) -> Dict[str, Any]:
     LAST_BATTLE_END[uid] = time.monotonic()
 
     u = await db.get_user(uid)
-    ref_act = await db.get_ref_active_count(uid)
-    bon = get_player_bonuses(u, ref_active=ref_act)
-
+    bon = get_player_bonuses(u, ref_active=await db.get_ref_active_count(uid))
     m = MAP_BY_ID[str(st["map_id"])]
     d = DIFFICULTIES[str(st["diff"])]
     won = st["status"] == "won"
@@ -897,20 +876,19 @@ async def finalize_story_battle(uid: int, st: Dict[str, Any]) -> Dict[str, Any]:
     if not won:
         cons_t = max(15, int(round(int(m["tokens"]) * 0.10 * bon["tokens_mult"])))
         await db.add_currency(uid, tokens=cons_t)
-        await db.add_deck_xp(uid, 12)
-        return {"won": False, "tokens": cons_t, "souls": 0, "presents": [], "bp_xp": 0, "lvl_ups": 0, "badges": [], "unlocked_next": None}
+        return {
+            "won": False, "tokens": cons_t, "souls": 0, "presents": [],
+            "bp_xp": 0, "crowns": 0, "clan_note": "", "badges": [], "unlocked_next": None,
+        }
 
     tokens_won = max(50, int(round(int(m["tokens"]) * float(d["rew_m"]) * bon["tokens_mult"])))
     souls_won = 0
-    if st["diff"] == "nightmare":
-        if random.random() < 0.30:
-            souls_won = random.randint(1, 3) if int(m["game"]) == 1 else random.randint(2, 5)
-    elif st["diff"] == "impossible":
-        if random.random() < 0.18:
-            souls_won = random.randint(1, 2)
-    elif st["diff"] == "hard":
-        if random.random() < 0.08:
-            souls_won = 1
+    if st["diff"] == "nightmare" and random.random() < 0.30:
+        souls_won = random.randint(1, 3) if int(m["game"]) == 1 else random.randint(2, 5)
+    elif st["diff"] == "impossible" and random.random() < 0.18:
+        souls_won = random.randint(1, 2)
+    elif st["diff"] == "hard" and random.random() < 0.08:
+        souls_won = 1
     souls_won = int(round(souls_won * bon["souls_mult"]))
 
     presents_got: List[str] = []
@@ -922,21 +900,18 @@ async def finalize_story_battle(uid: int, st: Dict[str, Any]) -> Dict[str, Any]:
         presents_got.append("epic_present" if random.random() < 0.7 else "endo_present")
     elif st["diff"] == "impossible" and random.random() < 0.24:
         presents_got.append("puppet_present" if int(m["game"]) == 2 else "endo_present")
-    elif st["diff"] == "nightmare":
-        if random.random() < 0.32:
-            if int(m["game"]) == 2:
-                presents_got.append(random.choices(["puppet_present", "mythic_present", "secret_present", "golden_present"], weights=[45, 30, 15, 10], k=1)[0])
-            else:
-                presents_got.append(random.choices(["endo_present", "mythic_present", "golden_present", "secret_present"], weights=[45, 30, 15, 10], k=1)[0])
+    elif st["diff"] == "nightmare" and random.random() < 0.32:
+        if int(m["game"]) == 2:
+            presents_got.append(random.choices(["puppet_present", "mythic_present", "secret_present", "golden_present"], weights=[45, 30, 15, 10], k=1)[0])
+        else:
+            presents_got.append(random.choices(["endo_present", "mythic_present", "golden_present", "secret_present"], weights=[45, 30, 15, 10], k=1)[0])
 
     await db.add_currency(uid, tokens=tokens_won, souls=souls_won)
     for pk in presents_got:
         await db.add_present(uid, pk, 1)
 
-    unit_xp = int(round(38 * float(m["power"]) * float(d["xp_m"]) * bon["xp_mult"]))
-    lvl_ups = await db.add_deck_xp(uid, unit_xp)
     bp_gain = await db.add_bp_xp(uid, int(round(18 * float(d["xp_m"]))))
-    await db.add_clan_crowns(uid, int(d["crowns"]))
+    crowns_got, clan_note = await db.add_clan_crowns(uid, int(d["crowns"]))
 
     unlocked = parse_json_list(u.get("unlocked_maps_json"))
     unlocked_next: Optional[str] = None
@@ -958,17 +933,11 @@ async def finalize_story_battle(uid: int, st: Dict[str, Any]) -> Dict[str, Any]:
         await db.inc_quest(uid, "nm_win", 1)
 
     badges_got: List[str] = []
-    b1 = await db.unlock_badge(uid, "win_game")
-    if b1:
-        badges_got.append(b1)
-    if str(st["map_id"]) == "1.6":
-        b2 = await db.unlock_badge(uid, "comp_game1")
-        if b2:
-            badges_got.append(b2)
-    if str(st["map_id"]) == "2.6":
-        b3 = await db.unlock_badge(uid, "comp_game2")
-        if b3:
-            badges_got.append(b3)
+    for bid, cond in (("win_game", True), ("comp_game1", str(st["map_id"]) == "1.6"), ("comp_game2", str(st["map_id"]) == "2.6")):
+        if cond:
+            b = await db.unlock_badge(uid, bid)
+            if b:
+                badges_got.append(b)
 
     ref_activated = await db.activate_referral_if_ready(uid)
     return {
@@ -977,8 +946,8 @@ async def finalize_story_battle(uid: int, st: Dict[str, Any]) -> Dict[str, Any]:
         "souls": souls_won,
         "presents": presents_got,
         "bp_xp": bp_gain,
-        "lvl_ups": lvl_ups,
-        "crowns": int(d["crowns"]),
+        "crowns": crowns_got,
+        "clan_note": clan_note,
         "badges": badges_got,
         "unlocked_next": unlocked_next,
         "ref_activated": ref_activated,
@@ -990,8 +959,7 @@ async def finalize_endless_battle(uid: int, st: Dict[str, Any], cashout: bool = 
     LAST_BATTLE_END[uid] = time.monotonic()
 
     u = await db.get_user(uid)
-    ref_act = await db.get_ref_active_count(uid)
-    bon = get_player_bonuses(u, ref_active=ref_act)
+    bon = get_player_bonuses(u, ref_active=await db.get_ref_active_count(uid))
 
     waves = int(st.get("waves_cleared") or 0)
     keep_ratio = 1.0 if cashout else 0.45
@@ -1004,11 +972,10 @@ async def finalize_endless_battle(uid: int, st: Dict[str, Any], cashout: bool = 
     for pk in presents_got:
         await db.add_present(uid, pk, 1)
 
-    lvl_ups = await db.add_deck_xp(uid, waves * 16) if waves > 0 else 0
     bp_gain = await db.add_bp_xp(uid, waves * 4) if waves > 0 else 0
-    crowns = max(0, waves // 2)
-    if crowns > 0:
-        await db.add_clan_crowns(uid, crowns)
+    crowns_got, clan_note = (0, "")
+    if waves >= 10:
+        crowns_got, clan_note = await db.add_clan_crowns(uid, max(2, waves // 2))
     if waves > 0:
         await db.inc_quest(uid, "end_w", waves)
 
@@ -1026,8 +993,8 @@ async def finalize_endless_battle(uid: int, st: Dict[str, Any], cashout: bool = 
         "souls": souls_won,
         "presents": presents_got,
         "bp_xp": bp_gain,
-        "lvl_ups": lvl_ups,
-        "crowns": crowns,
+        "crowns": crowns_got,
+        "clan_note": clan_note,
     }
 
 
@@ -1061,7 +1028,6 @@ async def claim_quest(uid: int, q_key: str, weekly: bool = False) -> Tuple[bool,
         return False, "Квест уже сдан."
     if val < tgt:
         return False, f"Не выполнено ({val}/{tgt})."
-
     await db.mark_quest_claimed(uid, sk, weekly=weekly)
     await db.add_currency(uid, tokens=rt, souls=rs)
     p_note = ""

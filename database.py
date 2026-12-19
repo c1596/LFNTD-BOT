@@ -1,4 +1,4 @@
-"""Быстрая асинхронная SQLite-база (3-5 мс, постоянное соединение) для Legacy FNTD v1.0."""
+"""Быстрая асинхронная SQLite-база (3-5 мс, постоянное соединение) для Legacy FNTD."""
 
 from __future__ import annotations
 
@@ -24,11 +24,11 @@ from data_fntd import (
     EXCLUSIVE_1_REQUIRED,
     INITIAL_PROMOS,
     INITIAL_UPDATE_LOGS,
+    PACKS,
     PLAYTIME_GIFTS,
     PRESENTS,
     RARITIES,
     REF_MILESTONES,
-    REMNANTS,
     SEASON1_PASS,
     UNITS,
 )
@@ -68,8 +68,6 @@ def _jlist(raw: Any) -> List[Any]:
 
 
 class Database:
-    """SQLite с постоянным переиспользуемым соединением, RAM-кэшем и защитой транзакций."""
-
     def __init__(self, path: str) -> None:
         self.path = path
         self.settings: Dict[str, str] = dict(DEFAULT_SETTINGS)
@@ -182,6 +180,7 @@ class Database:
                     endless2_best INTEGER DEFAULT 0,
                     unlocked_maps_json TEXT DEFAULT '["1.1"]',
                     gamepasses_json TEXT DEFAULT '[]',
+                    bought_packs_json TEXT DEFAULT '[]',
                     auto_delete_json TEXT DEFAULT '[]',
                     badges_json TEXT DEFAULT '[]',
                     titles_json TEXT DEFAULT '[]',
@@ -273,6 +272,20 @@ class Database:
                     created_at INTEGER DEFAULT 0
                 );
 
+                CREATE TABLE IF NOT EXISTS clan_daily_user_wins (
+                    day_key TEXT NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    wins INTEGER DEFAULT 0,
+                    PRIMARY KEY (day_key, user_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS clan_daily_clan_wins (
+                    day_key TEXT NOT NULL,
+                    clan_id INTEGER NOT NULL,
+                    wins INTEGER DEFAULT 0,
+                    PRIMARY KEY (day_key, clan_id)
+                );
+
                 CREATE TABLE IF NOT EXISTS referrals (
                     referred_id INTEGER PRIMARY KEY,
                     referrer_id INTEGER NOT NULL,
@@ -327,6 +340,14 @@ class Database:
                 );
                 """
             )
+            # Автомиграция колонки bought_packs_json (для уже существующей БД)
+            u_cols = {r[1] for r in await (await conn.execute("PRAGMA table_info(users)")).fetchall()}
+            if "bought_packs_json" not in u_cols:
+                await conn.execute("ALTER TABLE users ADD COLUMN bought_packs_json TEXT DEFAULT '[]'")
+                await conn.execute(
+                    "UPDATE users SET bought_packs_json = '[\"excl_pack\"]' WHERE excl_pack_bought = 1"
+                )
+
             for k, v in DEFAULT_SETTINGS.items():
                 await conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
 
@@ -337,12 +358,12 @@ class Database:
                     (code, kind, int(val), str(extra)),
                 )
 
+            # В /updatelog ничего нового не добавляем — только INSERT OR IGNORE базового v1.0
             now_ts = int(time.time())
             for ver, title, body in INITIAL_UPDATE_LOGS:
                 await conn.execute(
-                    "INSERT OR REPLACE INTO update_logs (version, title, body, created_at) "
-                    "VALUES (?, ?, ?, COALESCE((SELECT created_at FROM update_logs WHERE version = ?), ?))",
-                    (ver, title, body, ver, now_ts),
+                    "INSERT OR IGNORE INTO update_logs (version, title, body, created_at) VALUES (?, ?, ?, ?)",
+                    (ver, title, body, now_ts),
                 )
             await conn.commit()
 
@@ -351,12 +372,12 @@ class Database:
         await self.get_or_rotate_banner(force=False)
 
     async def wipe_database(self) -> None:
-        """Сброс игровых данных (фото карточек, промокоды и /updatelog сохраняются)."""
         async with self.connect() as conn:
             for tbl in (
                 "users", "user_units", "user_presents", "unit_index", "unit_exists",
-                "playtime_gifts", "quests_progress", "clans", "referrals",
-                "promo_uses", "player_logs", "admin_logs", "settings",
+                "playtime_gifts", "quests_progress", "clans",
+                "clan_daily_user_wins", "clan_daily_clan_wins",
+                "referrals", "promo_uses", "player_logs", "admin_logs", "settings",
             ):
                 await conn.execute(f"DELETE FROM {tbl}")
             await conn.execute(
@@ -405,7 +426,7 @@ class Database:
         await self.set_setting(key, nxt)
         return nxt
 
-    # -------------------- ФОТО КАРТОЧЕК (ЮНИТЫ И ПОДАРКИ, RAM-КЭШ) --------------------
+    # -------------------- ФОТО КАРТОЧЕК --------------------
 
     async def reload_photos(self) -> None:
         async with self.connect() as conn:
@@ -429,13 +450,9 @@ class Database:
                 await conn.execute("DELETE FROM item_photos WHERE item_key = ?", (key,))
                 await conn.commit()
 
-    def get_all_photos(self) -> Dict[str, str]:
-        return dict(self._photos_cache)
-
     # -------------------- ПОЧАСОВОЙ SUMMON-БАННЕР --------------------
 
     async def get_or_rotate_banner(self, force: bool = False) -> Tuple[Dict[str, str], int]:
-        """Возвращает (banner_map {rarity: unit_id}, seconds_left). Ротация каждые 60 мин."""
         now = int(time.time())
         until = self.cfg_int("banner_until")
         if not force and until > now:
@@ -445,7 +462,6 @@ class Database:
                     return {str(k): str(v) for k, v in cur.items()}, max(0, until - now)
             except Exception:
                 pass
-
         banner: Dict[str, str] = {}
         for rk in RARITIES:
             pool = [uid_k for uid_k, m in UNITS.items() if m["rar"] == rk and m.get("in_summon")]
@@ -480,7 +496,6 @@ class Database:
                 "VALUES (?, ?, ?, 300, 3, '[\"join_game\"]', ?, ?)",
                 (uid, uname, fname, is_adm, now),
             )
-            # Стартовая колода: Freddy (слот 1) и Chica (слот 2) + 100 Tokens / 1 Soul за значок Join The Game
             await conn.execute(
                 "INSERT INTO user_units (user_id, unit_id, level, xp, is_shiny, is_locked, equip_slot, enchant, serial_num, created_at) "
                 "VALUES (?, 'freddy', 1, 0, 0, 0, 1, '', 0, ?)",
@@ -569,7 +584,43 @@ class Database:
         cur = [str(x) for x in _jlist(u.get("gamepasses_json")) if str(x) != gp_key]
         await self.update_user(uid, gamepasses_json=json.dumps(cur))
 
-    # -------------------- ЮНИТЫ, КОЛОДА (5 СЛОТОВ), ИНДЕКС И SHADOW BONNIE --------------------
+    async def has_bought_pack(self, u: Optional[Dict[str, Any]], pack_key: str) -> bool:
+        if not u:
+            return False
+        bought = set(_jlist(u.get("bought_packs_json")))
+        if pack_key == "excl_pack" and int(u.get("excl_pack_bought") or 0) == 1:
+            return True
+        return pack_key in bought
+
+    async def grant_pack(self, uid: int, pack_key: str) -> Tuple[bool, str]:
+        p = PACKS.get(pack_key)
+        if not p:
+            return False, "Пак не найден."
+        u = await self.get_user(uid)
+        if not u:
+            return False, "Игрок не найден."
+        if p.get("one_time") and await self.has_bought_pack(u, pack_key):
+            return False, "Этот пак уже куплен."
+
+        bought = set(_jlist(u.get("bought_packs_json")))
+        if p.get("one_time"):
+            bought.add(pack_key)
+            upd: Dict[str, Any] = {"bought_packs_json": json.dumps(sorted(bought))}
+            if pack_key == "excl_pack":
+                upd["excl_pack_bought"] = 1
+            await self.update_user(uid, **upd)
+
+        if p.get("unit"):
+            await self.add_unit(uid, str(p["unit"]), is_shiny=0)
+        for pkey, qty in (p.get("presents") or []):
+            await self.add_present(uid, str(pkey), int(qty))
+        t_b = int(p.get("tokens_bonus") or 0)
+        s_b = int(p.get("souls_bonus") or 0)
+        if t_b or s_b:
+            await self.add_currency(uid, tokens=t_b, souls=s_b)
+        return True, f"Пак «{p['name']}» получен!"
+
+    # -------------------- ЮНИТЫ, КОЛОДА И ИНДЕКС --------------------
 
     async def get_units(self, uid: int, only_deck: bool = False) -> List[Dict[str, Any]]:
         q = "SELECT * FROM user_units WHERE user_id = ?"
@@ -588,12 +639,7 @@ class Database:
             return dict(r) if r else None
 
     async def add_unit(
-        self,
-        uid: int,
-        unit_id: str,
-        is_shiny: int = 0,
-        enchant: str = "",
-        equip_slot: int = 0,
+        self, uid: int, unit_id: str, is_shiny: int = 0, enchant: str = "", equip_slot: int = 0
     ) -> Tuple[int, int]:
         meta = UNITS.get(unit_id)
         if not meta:
@@ -618,15 +664,9 @@ class Database:
                 (uid, unit_id, sh, 1 if rar in ("secret", "nightmare") else 0, int(equip_slot), enchant, serial, now),
             )
             iid = int(cur.lastrowid)
-            await conn.execute(
-                "INSERT OR IGNORE INTO unit_index (user_id, entry_key) VALUES (?, ?)",
-                (uid, f"{unit_id}:{sh}"),
-            )
+            await conn.execute("INSERT OR IGNORE INTO unit_index (user_id, entry_key) VALUES (?, ?)", (uid, f"{unit_id}:{sh}"))
             if sh == 1:
-                await conn.execute(
-                    "INSERT OR IGNORE INTO unit_index (user_id, entry_key) VALUES (?, ?)",
-                    (uid, f"{unit_id}:0"),
-                )
+                await conn.execute("INSERT OR IGNORE INTO unit_index (user_id, entry_key) VALUES (?, ?)", (uid, f"{unit_id}:0"))
             await conn.commit()
             return iid, serial
 
@@ -677,31 +717,8 @@ class Database:
             return int(cur.rowcount or 0)
 
     async def add_deck_xp(self, uid: int, xp_gain: int) -> int:
-        """Начисляет опыт экипированным юнитам (учитывает VIP +20%). Возвращает число повышений уровней."""
-        if xp_gain <= 0:
-            return 0
-        lvl_ups = 0
-        async with self.connect() as conn:
-            conn.row_factory = aiosqlite.Row
-            rows = await (await conn.execute(
-                "SELECT id, level, xp FROM user_units WHERE user_id = ? AND equip_slot > 0", (uid,)
-            )).fetchall()
-            for r in rows:
-                lv = int(r["level"] or 1)
-                xp = int(r["xp"] or 0) + int(xp_gain)
-                while lv < config.MAX_UNIT_LEVEL:
-                    need = 80 + lv * 65
-                    if xp >= need:
-                        xp -= need
-                        lv += 1
-                        lvl_ups += 1
-                    else:
-                        break
-                if lv >= config.MAX_UNIT_LEVEL:
-                    xp = 0
-                await conn.execute("UPDATE user_units SET level = ?, xp = ? WHERE id = ?", (lv, xp, int(r["id"])))
-            await conn.commit()
-        return lvl_ups
+        """Уровни юнитов удалены — оставлено заглушкой для совместимости."""
+        return 0
 
     async def get_index_entries(self, uid: int) -> Set[str]:
         async with self.connect() as conn:
@@ -716,7 +733,6 @@ class Database:
             return int(r[0]) if r else 0
 
     async def get_exclusive1_progress(self, uid: int) -> Tuple[List[str], bool]:
-        """Возвращает (список_собранных_из_Exclusive_Present_1, забран_ли_Shadow_Bonnie)."""
         idx = await self.get_index_entries(uid)
         u = await self.get_user(uid)
         have = [uid_k for uid_k in EXCLUSIVE_1_REQUIRED if (f"{uid_k}:0" in idx or f"{uid_k}:1" in idx)]
@@ -735,7 +751,7 @@ class Database:
         await self.log_player(uid, "nightmare", f"Забрал 🖤 Shadow Bonnie #{sn:04d} за коллекцию Exclusive Present 1")
         return True, f"🖤 Получен Nightmare Shadow Bonnie #{sn:04d}{' ✨ SHINY' if sh else ''}!"
 
-    # -------------------- ПОДАРКИ (11 PRESENTS) И 4 REMNANTS --------------------
+    # -------------------- ПОДАРКИ И REMNANTS --------------------
 
     async def get_presents(self, uid: int) -> Dict[str, int]:
         async with self.connect() as conn:
@@ -770,7 +786,7 @@ class Database:
             await conn.commit()
             return True
 
-    # -------------------- SEASON 1 PASS (30 УР.) --------------------
+    # -------------------- SEASON 1 PASS (VIP +20% XP ИДЁТ СЮДА!) --------------------
 
     async def add_bp_xp(self, uid: int, raw_xp: int) -> int:
         u = await self.get_user(uid)
@@ -787,10 +803,7 @@ class Database:
         gain = max(1, int(round(raw_xp * mult)))
         max_xp = 30 * BP_XP_PER_LEVEL
         async with self.connect() as conn:
-            await conn.execute(
-                "UPDATE users SET bp_xp = MIN(?, bp_xp + ?) WHERE user_id = ?",
-                (max_xp, gain, uid),
-            )
+            await conn.execute("UPDATE users SET bp_xp = MIN(?, bp_xp + ?) WHERE user_id = ?", (max_xp, gain, uid))
             await conn.commit()
         return gain
 
@@ -856,7 +869,7 @@ class Database:
         await self.update_user(uid, bp_xp=nxt_xp)
         return True, f"Уровень повышен до {cur_lvl + 1}/30 (-{BP_SKIP_SOULS} Souls)."
 
-    # -------------------- 12 PLAYTIME GIFTS --------------------
+    # -------------------- PLAYTIME GIFTS, КВЕСТЫ, STREAK, ЗНАЧКИ --------------------
 
     async def get_playtime_state(self, uid: int) -> Tuple[int, Set[int]]:
         dkey = today_key()
@@ -885,7 +898,6 @@ class Database:
         elapsed = int(time.time()) - started
         if elapsed < wait_s:
             return False, f"Откроется через {wait_s - elapsed}с."
-
         claimed.add(idx)
         async with self.connect() as conn:
             await conn.execute(
@@ -893,7 +905,6 @@ class Database:
                 (json.dumps(sorted(claimed)), today_key(), uid),
             )
             await conn.commit()
-
         if kind == "tokens":
             await self.add_currency(uid, tokens=qty)
         elif kind == "souls":
@@ -902,13 +913,10 @@ class Database:
             await self.add_present(uid, key, qty)
         return True, f"Подарок #{idx}: {lbl}"
 
-    # -------------------- КВЕСТЫ, DAILY STREAK И ЗНАЧКИ --------------------
-
     async def inc_quest(self, uid: int, stat_key: str, delta: int = 1) -> None:
         if delta <= 0:
             return
-        dk = f"D:{today_key()}"
-        wk = f"W:{week_key()}"
+        dk, wk = f"D:{today_key()}", f"W:{week_key()}"
         async with self.connect() as conn:
             for pk in (dk, wk):
                 await conn.execute(
@@ -981,7 +989,7 @@ class Database:
             p_note = f" + 1x {PRESENTS[spec['present']]['name']}"
         return f"Значок «{spec['name']}»: +{spec['tokens']} Tokens, +{spec['souls']} Souls{p_note}"
 
-    # -------------------- КЛАНЫ --------------------
+    # -------------------- КЛАНЫ (ЛИМИТЫ: 10 ПОБЕД/ДЕНЬ ИГРОКУ, 200 ПОБЕД/ДЕНЬ КЛАНУ) --------------------
 
     async def create_clan(self, uid: int, name: str, tag: str, pay_souls: bool = False) -> Tuple[bool, str]:
         cname = name.strip()[:24]
@@ -1101,17 +1109,62 @@ class Database:
             await conn.commit()
         return True, "Вы вышли из клана."
 
-    async def add_clan_crowns(self, uid: int, crowns: int) -> None:
+    async def get_clan_daily_wins(self, uid: int, clan_id: int) -> Tuple[int, int]:
+        """Возвращает (побед_игрока_сегодня_в_клан, побед_клана_сегодня)."""
+        dk = today_key()
+        async with self.connect() as conn:
+            ru = await (await conn.execute(
+                "SELECT wins FROM clan_daily_user_wins WHERE day_key = ? AND user_id = ?", (dk, uid)
+            )).fetchone()
+            rc = await (await conn.execute(
+                "SELECT wins FROM clan_daily_clan_wins WHERE day_key = ? AND clan_id = ?", (dk, clan_id)
+            )).fetchone()
+        return int(ru[0] or 0) if ru else 0, int(rc[0] or 0) if rc else 0
+
+    async def add_clan_crowns(self, uid: int, crowns: int) -> Tuple[int, str]:
+        """
+        Начисляет клановые короны за победу с жёсткими дневными лимитами:
+          • Максимум 10 побед в день от одного игрока (`CLAN_DAILY_USER_WINS`).
+          • Максимум 200 побед в день суммарно на весь клан (`CLAN_DAILY_TOTAL_WINS`).
+        Возвращает (начисленные_короны, пометка_о_лимите).
+        """
         if crowns <= 0:
-            return
+            return 0, ""
+        dk = today_key()
         async with self.connect() as conn:
             r = await (await conn.execute("SELECT clan_id FROM users WHERE user_id = ?", (uid,))).fetchone()
             cid = int(r[0] or 0) if r else 0
             if cid <= 0:
-                return
+                return 0, ""
+
+            ru = await (await conn.execute(
+                "SELECT wins FROM clan_daily_user_wins WHERE day_key = ? AND user_id = ?", (dk, uid)
+            )).fetchone()
+            u_wins = int(ru[0] or 0) if ru else 0
+            if u_wins >= config.CLAN_DAILY_USER_WINS:
+                return 0, f"Лимит вклада на сегодня ({u_wins}/{config.CLAN_DAILY_USER_WINS} побед)"
+
+            rc = await (await conn.execute(
+                "SELECT wins FROM clan_daily_clan_wins WHERE day_key = ? AND clan_id = ?", (dk, cid)
+            )).fetchone()
+            c_wins = int(rc[0] or 0) if rc else 0
+            if c_wins >= config.CLAN_DAILY_TOTAL_WINS:
+                return 0, f"Общий лимит клана на сегодня ({c_wins}/{config.CLAN_DAILY_TOTAL_WINS})"
+
+            await conn.execute(
+                "INSERT INTO clan_daily_user_wins (day_key, user_id, wins) VALUES (?, ?, 1) "
+                "ON CONFLICT(day_key, user_id) DO UPDATE SET wins = wins + 1",
+                (dk, uid),
+            )
+            await conn.execute(
+                "INSERT INTO clan_daily_clan_wins (day_key, clan_id, wins) VALUES (?, ?, 1) "
+                "ON CONFLICT(day_key, clan_id) DO UPDATE SET wins = wins + 1",
+                (dk, cid),
+            )
             await conn.execute("UPDATE users SET clan_crowns = clan_crowns + ? WHERE user_id = ?", (int(crowns), uid))
             await conn.execute("UPDATE clans SET crowns = crowns + ? WHERE id = ?", (int(crowns), cid))
             await conn.commit()
+        return int(crowns), f"вклад {u_wins + 1}/{config.CLAN_DAILY_USER_WINS} • клан {c_wins + 1}/{config.CLAN_DAILY_TOTAL_WINS}"
 
     async def claim_clan_milestone(self, uid: int, mkey: str) -> Tuple[bool, str]:
         spec = next((x for x in CLAN_MILESTONES if x[0] == mkey), None)
@@ -1142,7 +1195,7 @@ class Database:
             parts.append(f"+{q}x {PRESENTS[rew['present']]['name']}")
         return True, f"Веха «{title}»: " + ", ".join(parts)
 
-    # -------------------- РЕФЕРАЛЫ --------------------
+    # -------------------- РЕФЕРАЛЫ, ТРЕЙД, ПРОМО, ТОПЫ, ЛОГИ --------------------
 
     async def register_referral(self, uid: int, referrer_id: int) -> bool:
         uid, referrer_id = int(uid), int(referrer_id)
@@ -1212,8 +1265,6 @@ class Database:
             parts.append(f"1x {PRESENTS[rew['present']]['name']}")
         return True, f"Веха «{title}»: " + ", ".join(parts)
 
-    # -------------------- P2P ТРЕЙД (ЮНИТЫ + SOULS) --------------------
-
     async def execute_p2p_trade(
         self, u1: int, p1_ids: List[int], s1: int, u2: int, p2_ids: List[int], s2: int
     ) -> Tuple[bool, str]:
@@ -1231,7 +1282,6 @@ class Database:
                     )).fetchone()
                     if not ur or int(ur["user_id"]) != owner or int(ur["equip_slot"]) > 0 or int(ur["is_locked"]) == 1:
                         return False, "Один из юнитов в колоде, под замком или уже передан."
-
             if s1 > 0:
                 await conn.execute("UPDATE users SET souls = souls - ? WHERE user_id = ?", (s1, u1))
                 await conn.execute("UPDATE users SET souls = souls + ? WHERE user_id = ?", (s1, u2))
@@ -1254,8 +1304,6 @@ class Database:
         await self.log_player(u1, "trade", f"Обмен с {u2}: отдал {len(p1_ids)}юн/{s1}👻, получил {len(p2_ids)}юн/{s2}👻")
         return True, "Обмен завершён."
 
-    # -------------------- ПРОМОКОДЫ, ТОПЫ, АПДЕЙТ-ЛОГИ И ЖУРНАЛЫ --------------------
-
     async def redeem_promo(self, uid: int, code: str) -> Tuple[bool, str]:
         clean = (code or "").strip().upper()
         if not clean:
@@ -1269,11 +1317,9 @@ class Database:
                 return False, "Лимит активаций исчерпан."
             if await (await conn.execute("SELECT 1 FROM promo_uses WHERE code = ? AND user_id = ?", (p["code"], uid))).fetchone():
                 return False, "Вы уже активировали этот код."
-
             kind, val, extra = str(p["rew_kind"]), int(p["rew_val"]), str(p["extra"] or "")
             await conn.execute("INSERT INTO promo_uses (code, user_id) VALUES (?, ?)", (p["code"], uid))
             await conn.execute("UPDATE promo_codes SET used_count = used_count + 1 WHERE code = ?", (p["code"],))
-
             lbl = ""
             if kind == "tokens":
                 await conn.execute("UPDATE users SET tokens = tokens + ? WHERE user_id = ?", (val, uid))
@@ -1294,10 +1340,7 @@ class Database:
                 t_val = extra or "[OG]"
                 if t_val not in titles:
                     titles.append(t_val)
-                await conn.execute(
-                    "UPDATE users SET titles_json = ?, active_title = ? WHERE user_id = ?",
-                    (json.dumps(titles), t_val, uid),
-                )
+                await conn.execute("UPDATE users SET titles_json = ?, active_title = ? WHERE user_id = ?", (json.dumps(titles), t_val, uid))
                 lbl = f"титул {t_val}"
             await conn.commit()
             return True, f"Код {p['code']} активирован: {lbl}"
@@ -1332,13 +1375,7 @@ class Database:
         cached = self._top_cache.get(ckey)
         if cached and (now_m - cached[0]) < 15.0:
             return cached[1]
-        col_map = {
-            "wins":     "wins",
-            "endless1": "endless1_best",
-            "endless2": "endless2_best",
-            "tokens":   "tokens",
-            "souls":    "souls",
-        }
+        col_map = {"wins": "wins", "endless1": "endless1_best", "endless2": "endless2_best", "tokens": "tokens", "souls": "souls"}
         col = col_map.get(mode, "wins")
         async with self.connect() as conn:
             conn.row_factory = aiosqlite.Row

@@ -1,10 +1,8 @@
-"""Игровые данные Legacy Five Nights TD (v1.0 — Season 1, точный канон)."""
+"""Игровые данные Legacy Five Nights TD (v1.0 — Season 1)."""
 
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
-
-# -------------------- РЕДКОСТИ И ШАНСЫ SUMMON (РОВНО 100.00%) --------------------
 
 RARITIES: Dict[str, Dict[str, Any]] = {
     "uncommon":  {"name": "Uncommon",  "ico": "🟢", "order": 1, "summon_w": 50.00, "sell": 15},
@@ -17,20 +15,15 @@ RARITIES: Dict[str, Dict[str, Any]] = {
 
 ATK_TYPE_LABELS: Dict[str, str] = {
     "Single":     "Single (1 цель)",
-    "Dual":       "Dual (2 одиночных выстрела)",
-    "Continuous": "Continuous (очередь без оверкилла)",
-    "Splash":     "Splash (сплеш 2 цели)",
+    "Dual":       "Dual (2 выстрела)",
+    "Continuous": "Continuous (очередь)",
+    "Splash":     "Splash (2 цели)",
     "AOE":        "AOE (вся волна)",
-    "Booster":    "Booster (+24% урона команде)",
+    "Booster":    "Booster (+24% DMG)",
 }
 
-# -------------------- ВСЕ 26 ЮНИТОВ v1.0 --------------------
-# max_dps — финальный DPS на 25 ур. (100% по канону Legacy FNTD);
-# range — радиус (влияет на крит/перехват); base_hp — прочность на 1 ур.;
-# in_summon — падает ли в основном Summon-баннере.
-
+# Все 26 юнитов v1.0 (без уровней — сразу 100% своих статов)
 UNITS: Dict[str, Dict[str, Any]] = {
-    # Uncommon (2)
     "freddy": {
         "name": "Freddy", "rar": "uncommon", "atk_type": "Single",
         "max_dps": 36, "range": 16, "base_hp": 110, "in_summon": True,
@@ -41,7 +34,6 @@ UNITS: Dict[str, Dict[str, Any]] = {
         "max_dps": 32, "range": 15, "base_hp": 100, "in_summon": True,
         "source": "Summon (50%), Uncommon Present",
     },
-    # Rare (3)
     "foxy": {
         "name": "Foxy", "rar": "rare", "atk_type": "Single",
         "max_dps": 64, "range": 18, "base_hp": 125, "in_summon": True, "crit_bonus": 0.06,
@@ -57,7 +49,6 @@ UNITS: Dict[str, Dict[str, Any]] = {
         "max_dps": 68, "range": 18, "base_hp": 150, "in_summon": False,
         "source": "Exclusive Present 1 (60%)",
     },
-    # Epic (4)
     "toy_bonnie": {
         "name": "Toy Bonnie", "rar": "epic", "atk_type": "Single",
         "max_dps": 96, "range": 20, "base_hp": 175, "in_summon": True,
@@ -78,7 +69,6 @@ UNITS: Dict[str, Dict[str, Any]] = {
         "max_dps": 110, "range": 20, "base_hp": 190, "in_summon": False, "burn": True,
         "source": "Clan Season 1 Present (99.5%)",
     },
-    # Mythical (4)
     "bonnie": {
         "name": "Bonnie", "rar": "mythical", "atk_type": "Continuous",
         "max_dps": 145, "range": 22, "base_hp": 220, "in_summon": True,
@@ -99,7 +89,6 @@ UNITS: Dict[str, Dict[str, Any]] = {
         "max_dps": 185, "range": 23, "base_hp": 250, "in_summon": False,
         "source": "Exclusive Present 1 (4.5%)",
     },
-    # Secret (10)
     "endo": {
         "name": "Endo", "rar": "secret", "atk_type": "Booster",
         "max_dps": 0, "range": 20, "base_hp": 240, "in_summon": False, "boost_dmg_pct": 24,
@@ -138,7 +127,7 @@ UNITS: Dict[str, Dict[str, Any]] = {
     "pirate_withered_foxy": {
         "name": "Pirate Withered Foxy", "rar": "secret", "atk_type": "Single",
         "max_dps": 345, "range": 26, "base_hp": 330, "in_summon": False, "crit_bonus": 0.12,
-        "source": "Pirate Foxy Present (Endless 1-2)",
+        "source": "OP Starter Pack, Pirate Foxy Present",
     },
     "shadow_freddy": {
         "name": "Shadow Freddy", "rar": "secret", "atk_type": "AOE",
@@ -148,9 +137,8 @@ UNITS: Dict[str, Dict[str, Any]] = {
     "withered_golden_freddy": {
         "name": "Withered Golden Freddy", "rar": "secret", "atk_type": "Single",
         "max_dps": 380, "range": 28, "base_hp": 360, "in_summon": False, "boss_bonus": 0.25,
-        "source": "Exclusive Pack (Магазин), Golden Present",
+        "source": "Exclusive Pack, Golden Present",
     },
-    # 3 Nightmare на релизе (в Summon ТОЛЬКО Marionette's Puppeteer!)
     "marionettes_puppeteer": {
         "name": "Marionette's Puppeteer", "rar": "nightmare", "atk_type": "AOE",
         "max_dps": 800, "range": 21, "base_hp": 520, "in_summon": True,
@@ -175,75 +163,35 @@ EXCLUSIVE_1_REQUIRED: Tuple[str, ...] = (
     "withered_bonnie",
 )
 
-# -------------------- ЭНЧАНТЫ ЗА 👻 SOULS (СТРОГО ДО SHADOW, СУММА 100.00%) --------------------
-
+# Энчанты за Souls до Shadow (сумма ровно 100.00%)
 ENCHANTS: Dict[str, Dict[str, Any]] = {
-    # Damage I-III = 32.52%
     "dmg_1":  {"name": "Damage I",  "tier": 1, "w": 16.52, "dmg_pct": 10, "desc": "+10% DMG"},
     "dmg_2":  {"name": "Damage II", "tier": 2, "w": 10.50, "dmg_pct": 20, "desc": "+20% DMG"},
     "dmg_3":  {"name": "Damage III","tier": 3, "w":  5.50, "dmg_pct": 30, "desc": "+30% DMG"},
-    # Range I-III = 32.52%
     "rng_1":  {"name": "Range I",   "tier": 1, "w": 16.52, "rng_pct": 10, "desc": "+10% Range"},
     "rng_2":  {"name": "Range II",  "tier": 2, "w": 10.50, "rng_pct": 20, "desc": "+20% Range"},
     "rng_3":  {"name": "Range III", "tier": 3, "w":  5.50, "rng_pct": 30, "desc": "+30% Range"},
-    # Speed I-III = 32.43% (-10/-20/-30% Cooldown -> ускорение атаки)
     "spd_1":  {"name": "Speed I",   "tier": 1, "w": 16.43, "cd_pct": 10,  "desc": "-10% Cooldown"},
     "spd_2":  {"name": "Speed II",  "tier": 2, "w": 10.50, "cd_pct": 20,  "desc": "-20% Cooldown"},
     "spd_3":  {"name": "Speed III", "tier": 3, "w":  5.50, "cd_pct": 30,  "desc": "-30% Cooldown"},
-    # Редкие и мифические (сумма = 2.53%)
     "boss_killer":       {"name": "Boss Killer",        "tier": 4, "w": 0.97, "dmg_pct": 20,  "boss_pct": 100, "desc": "+100% Boss DMG, +20% DMG"},
     "withered":          {"name": "Withered",           "tier": 4, "w": 0.97, "dmg_pct": 25,  "cd_pct": 25, "rng_pct": 25, "desc": "+25% DMG, -25% CD, +25% Range"},
     "puppets_nightmare": {"name": "Puppet's Nightmare", "tier": 5, "w": 0.49, "dmg_pct": 50,  "rng_pct": 50, "desc": "+50% DMG, +50% Range"},
     "shadow":            {"name": "Shadow",             "tier": 6, "w": 0.10, "dmg_pct": 100, "rng_pct": 25, "desc": "+100% DMG, +25% Range"},
 }
 
-# -------------------- 11 ПОДАРКОВ (PRESENTS) И 4 REMNANTS --------------------
-
 PRESENTS: Dict[str, Dict[str, Any]] = {
-    "uncommon_present": {
-        "name": "Uncommon Present", "rar": "uncommon", "ico": "🎁",
-        "drops": [("freddy", 55.0), ("chica", 45.0)],
-    },
-    "rare_present": {
-        "name": "Rare Present", "rar": "rare", "ico": "🎁",
-        "drops": [("foxy", 50.0), ("toy_freddy", 50.0)],
-    },
-    "epic_present": {
-        "name": "Epic Present", "rar": "epic", "ico": "🎁",
-        "drops": [("toy_bonnie", 50.0), ("toy_chica", 50.0)],
-    },
-    "mythic_present": {
-        "name": "Mythic Present", "rar": "mythical", "ico": "🎁",
-        "drops": [("bonnie", 35.0), ("golden_freddy", 35.0), ("balloon_boy", 30.0)],
-    },
-    "golden_present": {
-        "name": "Golden Present", "rar": "mythical", "ico": "💛",
-        "drops": [("golden_freddy", 82.0), ("withered_golden_freddy", 18.0)],
-    },
-    "secret_present": {
-        "name": "Secret Present", "rar": "secret", "ico": "❤️",
-        "drops": [("mangle", 55.0), ("shadow_freddy", 45.0)],
-    },
-    "exclusive_present_1": {
-        "name": "Exclusive Present 1", "rar": "secret", "ico": "🩵",
-        "drops": [("withered_chica", 60.0), ("withered_foxy", 35.0), ("withered_freddy", 4.5), ("withered_bonnie", 0.5)],
-    },
-    "pirate_foxy_present": {
-        "name": "Pirate Foxy Present", "rar": "secret", "ico": "🏴‍☠️",
-        "drops": [("foxy", 65.0), ("toy_bonnie", 27.0), ("pirate_withered_foxy", 8.0)],
-    },
-    "endo_present": {
-        "name": "Endo Present", "rar": "secret", "ico": "🤖",
-        "drops": [("toy_freddy", 58.0), ("toy_chica", 27.0), ("endo", 11.0), ("endo_02", 4.0)],
-    },
-    "puppet_present": {
-        "name": "Puppet Present", "rar": "secret", "ico": "🎭",
-        "drops": [("toy_bonnie", 62.0), ("bonnie", 28.0), ("puppet", 10.0)],
-    },
-    "clan_s1_present": {
-        "name": "Clan Season 1 Present", "rar": "secret", "ico": "🏰",
-        "drops": [("baker_toy_chica", 99.5), ("blighted_endo_freddy", 0.5)],
-    },
+    "uncommon_present":    {"name": "Uncommon Present",      "rar": "uncommon", "ico": "🎁", "drops": [("freddy", 55.0), ("chica", 45.0)]},
+    "rare_present":        {"name": "Rare Present",          "rar": "rare",     "ico": "🎁", "drops": [("foxy", 50.0), ("toy_freddy", 50.0)]},
+    "epic_present":        {"name": "Epic Present",          "rar": "epic",     "ico": "🎁", "drops": [("toy_bonnie", 50.0), ("toy_chica", 50.0)]},
+    "mythic_present":      {"name": "Mythic Present",        "rar": "mythical", "ico": "🎁", "drops": [("bonnie", 35.0), ("golden_freddy", 35.0), ("balloon_boy", 30.0)]},
+    "golden_present":      {"name": "Golden Present",        "rar": "mythical", "ico": "💛", "drops": [("golden_freddy", 82.0), ("withered_golden_freddy", 18.0)]},
+    "secret_present":      {"name": "Secret Present",        "rar": "secret",   "ico": "❤️", "drops": [("mangle", 55.0), ("shadow_freddy", 45.0)]},
+    "exclusive_present_1": {"name": "Exclusive Present 1",   "rar": "secret",   "ico": "🩵", "drops": [("withered_chica", 60.0), ("withered_foxy", 35.0), ("withered_freddy", 4.5), ("withered_bonnie", 0.5)]},
+    "pirate_foxy_present": {"name": "Pirate Foxy Present",   "rar": "secret",   "ico": "🏴‍☠️", "drops": [("foxy", 65.0), ("toy_bonnie", 27.0), ("pirate_withered_foxy", 8.0)]},
+    "endo_present":        {"name": "Endo Present",          "rar": "secret",   "ico": "🤖", "drops": [("toy_freddy", 58.0), ("toy_chica", 27.0), ("endo", 11.0), ("endo_02", 4.0)]},
+    "puppet_present":      {"name": "Puppet Present",        "rar": "secret",   "ico": "🎭", "drops": [("toy_bonnie", 62.0), ("bonnie", 28.0), ("puppet", 10.0)]},
+    "clan_s1_present":     {"name": "Clan Season 1 Present", "rar": "secret",   "ico": "🏰", "drops": [("baker_toy_chica", 99.5), ("blighted_endo_freddy", 0.5)]},
 }
 
 REMNANTS: Dict[str, Dict[str, Any]] = {
@@ -252,8 +200,6 @@ REMNANTS: Dict[str, Dict[str, Any]] = {
     "epic_remnant":     {"name": "Epic Remnant",     "rar": "epic",     "ico": "🟣", "pool": ["toy_bonnie", "toy_chica"]},
     "mythic_remnant":   {"name": "Mythic Remnant",   "rar": "mythical", "ico": "🟡", "pool": ["bonnie", "golden_freddy", "balloon_boy"]},
 }
-
-# -------------------- 5 СЛОЖНОСТЕЙ И 12 КАНОНИЧНЫХ КАРТ (GAME 1 & GAME 2) --------------------
 
 DIFFICULTIES: Dict[str, Dict[str, Any]] = {
     "easy":       {"name": "Easy",       "ico": "🟢", "hp_m": 0.65, "atk_m": 0.65, "rew_m": 0.60, "xp_m": 0.70, "crowns": 2},
@@ -265,14 +211,12 @@ DIFFICULTIES: Dict[str, Dict[str, Any]] = {
 DIFF_ORDER: Tuple[str, ...] = ("easy", "normal", "hard", "impossible", "nightmare")
 
 MAPS: List[Dict[str, Any]] = [
-    # Game 1 (1.1 - 1.6)
     {"id": "1.1", "game": 1, "name": "Game 1 - Night 1", "boss": "Mangled Bonnie",        "tokens": 180, "power": 1.00, "speed": "Fast"},
     {"id": "1.2", "game": 1, "name": "Game 1 - Night 2", "boss": "Inflated Cupcake",      "tokens": 190, "power": 1.18, "speed": "Normal"},
     {"id": "1.3", "game": 1, "name": "Game 1 - Night 3", "boss": "Endo Freddy",           "tokens": 200, "power": 1.38, "speed": "Normal"},
     {"id": "1.4", "game": 1, "name": "Game 1 - Night 4", "boss": "Boatswain Foxy",        "tokens": 210, "power": 1.62, "speed": "Normal"},
     {"id": "1.5", "game": 1, "name": "Game 1 - Night 5", "boss": "Abandoned Chica",       "tokens": 220, "power": 1.90, "speed": "Normal"},
     {"id": "1.6", "game": 1, "name": "Game 1 - Night 6", "boss": "Vengeful Gold Freddy",  "tokens": 230, "power": 2.25, "speed": "Long"},
-    # Game 2 (2.1 - 2.6)
     {"id": "2.1", "game": 2, "name": "Game 2 - Night 1", "boss": "Salvaged Balloon Boy",  "tokens": 240, "power": 2.70, "speed": "Fast"},
     {"id": "2.2", "game": 2, "name": "Game 2 - Night 2", "boss": "Lobotomized Bonnie",    "tokens": 250, "power": 3.25, "speed": "Long"},
     {"id": "2.3", "game": 2, "name": "Game 2 - Night 3", "boss": "Dreadful Chica",        "tokens": 250, "power": 3.85, "speed": "Slow"},
@@ -283,8 +227,6 @@ MAPS: List[Dict[str, Any]] = [
 MAP_BY_ID: Dict[str, Dict[str, Any]] = {m["id"]: m for m in MAPS}
 MAP_ORDER: List[str] = [m["id"] for m in MAPS]
 
-# -------------------- SEASON 1 PASS (30 УРОВНЕЙ, FREE + PREMIUM — ПО СКРИНАМ) --------------------
-# Каждая награда: (kind, key_or_qty, qty_or_0, label)
 
 def _build_season1_pass() -> List[Dict[str, Any]]:
     free_map: Dict[int, Tuple[str, str, int, str]] = {
@@ -358,9 +300,6 @@ SEASON1_PASS: List[Dict[str, Any]] = _build_season1_pass()
 BP_XP_PER_LEVEL = 80
 BP_SKIP_SOULS = 6
 
-# -------------------- 12 PLAYTIME GIFTS (ТОЧНО ПО СКРИНУ) --------------------
-# (idx, wait_sec, kind, key, qty, label)
-
 PLAYTIME_GIFTS: List[Tuple[int, int, str, str, int, str]] = [
     (1,     0, "present", "uncommon_present",    1, "1x Uncommon Present"),
     (2,   300, "tokens",  "",                   25, "25 Tokens"),
@@ -376,43 +315,60 @@ PLAYTIME_GIFTS: List[Tuple[int, int, str, str, int, str]] = [
     (12, 7200, "present", "exclusive_present_1", 1, "1x Exclusive Present"),
 ]
 
-# -------------------- ГЕЙМПАССЫ И EXCLUSIVE PACK (⭐ STARS / 👻 SOULS) --------------------
-
+# Геймпассы (дороже, VIP +20% XP идёт в Season Pass!)
 GAMEPASSES: Dict[str, Dict[str, Any]] = {
     "vip": {
-        "name": "VIP", "ico": "👑", "stars": 150, "souls": 90,
-        "desc": "Тег [VIP], +25% Tokens с каток, +20% XP",
+        "name": "VIP", "ico": "👑", "stars": 350, "souls": 350,
+        "desc": "Тег [VIP], +25% Tokens с каток, +20% Season Pass XP",
     },
     "double_luck": {
-        "name": "2x Luck", "ico": "🍀", "stars": 180, "souls": 120,
+        "name": "2x Luck", "ico": "🍀", "stars": 450, "souls": 500,
         "desc": "x2 шанс на Mythical, Secret и Nightmare в Summon",
     },
     "quick_open": {
-        "name": "Quick Open", "ico": "⚡", "stars": 75, "souls": 45,
+        "name": "Quick Open", "ico": "⚡", "stars": 180, "souls": 180,
         "desc": "Мгновенное открытие Summon и подарков x10",
     },
     "extra_storage": {
-        "name": "Extra Storage", "ico": "🎒", "stars": 90, "souls": 55,
+        "name": "Extra Storage", "ico": "🎒", "stars": 200, "souls": 220,
         "desc": "+150 слотов инвентаря юнитов",
     },
     "premium_pass": {
-        "name": "Premium Pass S1", "ico": "🎟", "stars": 220, "souls": 140,
-        "desc": "Верхняя ветка Season 1 (Rockin Bonnie, Plane Boy, +20% BP XP)",
+        "name": "Premium Pass S1", "ico": "🎟", "stars": 490, "souls": 450,
+        "desc": "Верхняя ветка Season 1 (Rockin Bonnie, Plane Boy, +20% Season Pass XP)",
     },
 }
 
-EXCLUSIVE_PACK_SPEC: Dict[str, Any] = {
-    "name": "Exclusive Pack (Limited)",
-    "stars": 450,
-    "souls": 280,
-    "unit": "withered_golden_freddy",
-    "exclusive_presents": 5,
-    "souls_bonus": 10,
-    "tokens_bonus": 2_500,
-    "golden_presents": 1,
+# Новые паки в Магазине (включая OP Starter Pack и Exclusive Pack со скринов!)
+PACKS: Dict[str, Dict[str, Any]] = {
+    "op_starter": {
+        "name": "OP Starter Pack",
+        "ico": "🏴‍☠️",
+        "stars": 150,
+        "souls": 160,
+        "one_time": True,
+        "unit": "pirate_withered_foxy",
+        "presents": [("pirate_foxy_present", 1)],
+        "tokens_bonus": 500,
+        "souls_bonus": 5,
+        "desc": "Pirate Withered Foxy + 1x Pirate Foxy Present + 500 Tokens + 5 Souls",
+    },
+    "excl_pack": {
+        "name": "Exclusive Pack (Limited)",
+        "ico": "🎁",
+        "stars": 950,
+        "souls": 850,
+        "one_time": True,
+        "unit": "withered_golden_freddy",
+        "presents": [("exclusive_present_1", 5), ("golden_present", 1)],
+        "tokens_bonus": 2_500,
+        "souls_bonus": 10,
+        "desc": "Withered Golden Freddy + 5x Ex1 Present + 1x Golden Present + 2 500 Tokens + 10 Souls",
+    },
 }
 
-# -------------------- КВЕСТЫ, DAILY STREAK, ЗНАЧКИ, РЕФЕРАЛКА, КЛАНЫ --------------------
+# Алиас совместимости
+EXCLUSIVE_PACK_SPEC: Dict[str, Any] = PACKS["excl_pack"]
 
 DAILY_QUESTS: List[Tuple[str, str, int, str, int, int, Optional[str]]] = [
     ("dq_win",  "wins",    3, "Победить в 3 катках",     250, 1, None),
@@ -459,7 +415,6 @@ BADGES: List[Dict[str, Any]] = [
 ]
 BADGE_BY_ID: Dict[str, Dict[str, Any]] = {b["id"]: b for b in BADGES}
 
-# Каноничные стартовые промокоды Legacy FNTD
 INITIAL_PROMOS: List[Tuple[str, str, int, str]] = [
     ("RELEASE",  "tokens", 250, ""),
     ("TAKEDOWN", "tokens", 250, ""),
@@ -467,6 +422,7 @@ INITIAL_PROMOS: List[Tuple[str, str, int, str]] = [
     ("OG",       "title",    1, "[OG]"),
 ]
 
+# Апдейт-лог намеренно оставлен без изменений (только базовый v1.0)
 INITIAL_UPDATE_LOGS: List[Tuple[str, str, str]] = [
     (
         "v1.0",
