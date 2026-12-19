@@ -205,6 +205,7 @@ async def cb_bp_skip(cb: CallbackQuery) -> None:
     await render_bp_screen(cb, cb.from_user.id, int(cb.data.split(":")[2]))
 
 
+@router.message(F.text == "🎉 Playtime")
 @router.message(Command("gifts", "playtime"))
 async def cmd_gifts(m: Message, state: FSMContext) -> None:
     await state.clear()
@@ -254,6 +255,7 @@ async def cb_qst_cl(cb: CallbackQuery) -> None:
     await render_quests_screen(cb, cb.from_user.id, "weekly" if is_w else "daily")
 
 
+@router.message(F.text == "🔥 Daily")
 @router.message(Command("daily", "streak"))
 async def cmd_daily(m: Message, state: FSMContext) -> None:
     await state.clear()

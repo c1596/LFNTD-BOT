@@ -1,4 +1,4 @@
-"""Summon-баннер (ротация 1ч, Pity 500, Auto Delete) и Магазин (Геймпассы + Exclusive Pack за ⭐/👻)."""
+"""Summon-баннер (ротация 1ч, Pity 500, Auto Delete, анти-кликер) и Магазин (5 GP + 2 Пака)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, LabeledPrice, Message, PreCheckoutQuery
 
 import config
-from data_fntd import EXCLUSIVE_PACK_SPEC, GAMEPASSES, RARITIES, UNITS, fmt_left
+from data_fntd import GAMEPASSES, PACKS, PRESENTS, RARITIES, UNITS, fmt_left
 from database import db
 from engine import get_player_bonuses, has_gp, parse_json_list, roll_summon, touch_player
 from rich_ui import blk_buttons, blk_paragraph, blk_table, btn_cb, rt_bold, rt_italic, send_rich_screen
@@ -65,8 +65,8 @@ async def render_summon_home(
     ]))
     blocks.append(blk_buttons([
         btn_cb(f"🗑 Auto Delete ({len(auto_del)})", "sum:ad"),
-        btn_cb("🐻 Инвентарь", "inv:f:all:0"),
-        btn_cb("⚔️ Играть", "play:tab:g1"),
+        btn_cb("🐻 Инвентарь", "inv:f:deck:0"),
+        btn_cb("⚔️ Карты", "play:tab:g1"),
     ]))
     await send_rich_screen(target, blocks)
 
@@ -109,13 +109,17 @@ async def cb_sum_home(cb: CallbackQuery) -> None:
 
 @router.callback_query(F.data.startswith("sum:roll:"))
 async def cb_sum_roll(cb: CallbackQuery) -> None:
-    touch_player(cb.from_user.id)
+    uid = cb.from_user.id
+    touch_player(uid)
     qty = int(cb.data.split(":")[2])
-    ok, msg, res = await roll_summon(cb.from_user.id, qty)
+    ok, msg, res = await roll_summon(uid, qty)
     if not ok:
-        await cb.answer(msg, show_alert=True)
+        if res.get("macro"):
+            from handlers.menu_battle import render_macro_screen
+            await render_macro_screen(cb, uid)
+        await cb.answer(msg, show_alert=not res.get("macro"))
         return
-    await render_summon_home(cb, cb.from_user.id, last_summary=res)
+    await render_summon_home(cb, uid, last_summary=res)
     await cb.answer("🚨 РЕДКИЙ ДРОП!" if res.get("rare_hits") else msg, show_alert=bool(res.get("rare_hits")))
 
 
@@ -141,38 +145,47 @@ async def cb_sum_adt(cb: CallbackQuery) -> None:
     await cb.answer("Сохранено")
 
 
-# -------------------- 🛒 МАГАЗИН (5 ГЕЙМПАССОВ + EXCLUSIVE PACK) --------------------
+# -------------------- 🛒 МАГАЗИН (5 ГЕЙМПАССОВ + 2 ПАКА СО СКРИНОВ) --------------------
 
 async def render_shop_home(target: Union[Message, CallbackQuery], uid: int) -> None:
     u = await db.get_user(uid)
     owned = set(parse_json_list(u.get("gamepasses_json")))
-    pack_bought = int(u.get("excl_pack_bought") or 0) == 1
 
-    t_rows = []
-    btn_rows: List[Dict[str, Any]] = []
+    gp_rows = []
+    gp_btn_rows: List[Dict[str, Any]] = []
     buf: List[Dict[str, Any]] = []
     for gk, m in GAMEPASSES.items():
         is_o = gk in owned
-        t_rows.append([rt_bold(f"{m['ico']} {m['name']}"), "✅ Куплен" if is_o else f"⭐ {m['stars']} / 👻 {m['souls']}"])
-        buf.append(btn_cb(f"{'✅ ' if is_o else m['ico'] + ' '}{m['name'][:12]}", f"shop:gp:{gk}", style="success" if is_o else "primary"))
+        gp_rows.append([rt_bold(f"{m['ico']} {m['name']}"), "✅ Куплен" if is_o else f"⭐ {m['stars']} / 👻 {m['souls']}"])
+        buf.append(btn_cb(f"{'✅ ' if is_o else m['ico'] + ' '}{m['name'][:13]}", f"shop:gp:{gk}", style="success" if is_o else "primary"))
         if len(buf) == 2:
-            btn_rows.append(blk_buttons(buf))
+            gp_btn_rows.append(blk_buttons(buf))
             buf = []
     if buf:
-        btn_rows.append(blk_buttons(buf))
+        gp_btn_rows.append(blk_buttons(buf))
 
-    t_rows.append([
-        rt_bold("🎁 Exclusive Pack"),
-        "✅ Куплен" if pack_bought else f"⭐ {EXCLUSIVE_PACK_SPEC['stars']} / 👻 {EXCLUSIVE_PACK_SPEC['souls']}",
-    ])
+    pk_rows = []
+    pk_btns: List[Dict[str, Any]] = []
+    for pk, pm in PACKS.items():
+        is_b = await db.has_bought_pack(u, pk)
+        pk_rows.append([
+            rt_bold(f"{pm['ico']} {pm['name']}"),
+            "✅ Куплен" if (pm.get("one_time") and is_b) else f"⭐ {pm['stars']} / 👻 {pm['souls']}",
+        ])
+        pk_btns.append(btn_cb(
+            f"{'✅ ' if is_b else pm['ico'] + ' '}{pm['name'][:15]}",
+            f"shop:pack:{pk}",
+            style="success" if is_b else "danger",
+        ))
 
     await send_rich_screen(target, [
         blk_paragraph(rt_bold(f"🛒 Магазин | Баланс: 👻 {int(u['souls']):,} Souls")),
-        blk_paragraph("Оплата доступна за ⭐ Telegram Stars ИЛИ 👻 Souls (навсегда)."),
-        blk_table(t_rows, headers=["Товар", "Цена (⭐ / 👻)"]),
-        *btn_rows,
-        blk_buttons([btn_cb("🎁 EXCLUSIVE PACK (LIMITED)", "shop:pack", style="danger" if not pack_bought else "success")]),
-        blk_buttons([btn_cb("⚔️ Играть", "play:tab:g1"), btn_cb("👤 Профиль", "prof:home")]),
+        blk_paragraph("Геймпассы и лимитные паки — оплата за ⭐ Telegram Stars ИЛИ 👻 Souls."),
+        blk_table(gp_rows, headers=["Геймпасс", "Цена (⭐ / 👻)"]),
+        *gp_btn_rows,
+        blk_table(pk_rows, headers=["Пак", "Цена (⭐ / 👻)"]),
+        blk_buttons(pk_btns),
+        blk_buttons([btn_cb("⚔️ Карты", "play:tab:g1"), btn_cb("👤 Профиль", "prof:home")]),
     ])
 
 
@@ -201,36 +214,35 @@ async def render_gp_detail(target: Union[Message, CallbackQuery], uid: int, gk: 
     await send_rich_screen(target, blocks)
 
 
-async def render_pack_detail(target: Union[Message, CallbackQuery], uid: int) -> None:
+async def render_pack_detail(target: Union[Message, CallbackQuery], uid: int, pack_key: str) -> None:
+    pm = PACKS.get(pack_key)
+    if not pm:
+        await render_shop_home(target, uid)
+        return
     u = await db.get_user(uid)
-    bought = int(u.get("excl_pack_bought") or 0) == 1
-    p = EXCLUSIVE_PACK_SPEC
+    bought = await db.has_bought_pack(u, pack_key)
+
+    unit_s = UNITS[pm["unit"]]["name"] if pm.get("unit") in UNITS else "-"
+    pres_s = ", ".join(f"{qty}x {PRESENTS[k]['name']}" for k, qty in (pm.get("presents") or []) if k in PRESENTS) or "-"
+    cur_s = f"+{int(pm.get('tokens_bonus') or 0):,} Tokens, +{int(pm.get('souls_bonus') or 0)} Souls"
+
     blocks = [
-        blk_paragraph(rt_bold(f"🎁 {p['name']}")),
+        blk_paragraph(rt_bold(f"{pm['ico']} {pm['name']}")),
         blk_table([
-            [rt_bold("Юнит"), "🔴 Withered Golden Freddy (Secret, Single)"],
-            [rt_bold("Подарки"), f"{p['exclusive_presents']}x Exclusive Present 1 + {p['golden_presents']}x Golden Present"],
-            [rt_bold("Валюта"), f"+{p['tokens_bonus']:,} Tokens и +{p['souls_bonus']} Souls"],
-            [rt_bold("Цена"), f"⭐ {p['stars']} Stars / 👻 {p['souls']} Souls (1 раз на аккаунт)"],
+            [rt_bold("Юнит"), unit_s],
+            [rt_bold("Подарки"), pres_s],
+            [rt_bold("Валюта"), cur_s],
+            [rt_bold("Цена"), f"⭐ {pm['stars']} Stars / 👻 {pm['souls']} Souls (1 раз на аккаунт)"],
             [rt_bold("Статус"), "✅ Уже куплен" if bought else "Доступен"],
         ]),
     ]
     if not bought:
         blocks.append(blk_buttons([
-            btn_cb(f"⭐ Купить ({p['stars']})", "shop:packs", style="danger"),
-            btn_cb(f"👻 Купить ({p['souls']})", "shop:packg", style="success"),
+            btn_cb(f"⭐ Купить ({pm['stars']})", f"shop:packs:{pack_key}", style="danger"),
+            btn_cb(f"👻 Купить ({pm['souls']})", f"shop:packg:{pack_key}", style="success"),
         ]))
     blocks.append(blk_buttons([btn_cb("Назад в Магазин", "shop:home")]))
     await send_rich_screen(target, blocks)
-
-
-async def _grant_exclusive_pack(uid: int) -> None:
-    p = EXCLUSIVE_PACK_SPEC
-    await db.update_user(uid, excl_pack_bought=1)
-    await db.add_unit(uid, p["unit"], is_shiny=0)
-    await db.add_present(uid, "exclusive_present_1", int(p["exclusive_presents"]))
-    await db.add_present(uid, "golden_present", int(p["golden_presents"]))
-    await db.add_currency(uid, tokens=int(p["tokens_bonus"]), souls=int(p["souls_bonus"]))
 
 
 @router.message(F.text == "🛒 Магазин")
@@ -256,10 +268,17 @@ async def cb_shop_gp(cb: CallbackQuery) -> None:
     await cb.answer()
 
 
-@router.callback_query(F.data == "shop:pack")
+@router.callback_query(F.data.startswith("shop:pack:"))
 async def cb_shop_pack(cb: CallbackQuery) -> None:
     touch_player(cb.from_user.id)
-    await render_pack_detail(cb, cb.from_user.id)
+    await render_pack_detail(cb, cb.from_user.id, cb.data.split(":")[2])
+    await cb.answer()
+
+
+@router.callback_query(F.data == "shop:pack")
+async def cb_shop_pack_compat(cb: CallbackQuery) -> None:
+    touch_player(cb.from_user.id)
+    await render_pack_detail(cb, cb.from_user.id, "excl_pack")
     await cb.answer()
 
 
@@ -285,23 +304,27 @@ async def cb_shop_gpg(cb: CallbackQuery) -> None:
     await render_gp_detail(cb, uid, gk)
 
 
-@router.callback_query(F.data == "shop:packg")
+@router.callback_query(F.data.startswith("shop:packg:"))
 async def cb_shop_packg(cb: CallbackQuery) -> None:
     uid = cb.from_user.id
     touch_player(uid)
+    pk = cb.data.split(":")[2]
+    pm = PACKS.get(pk)
     u = await db.get_user(uid)
-    if int(u.get("excl_pack_bought") or 0) == 1:
-        await cb.answer("Уже куплен.", show_alert=True)
+    if not pm or not u:
         return
-    cost = int(EXCLUSIVE_PACK_SPEC["souls"])
+    if pm.get("one_time") and await db.has_bought_pack(u, pk):
+        await cb.answer("Этот пак уже куплен.", show_alert=True)
+        return
+    cost = int(pm["souls"])
     if int(u["souls"]) < cost:
         await cb.answer(f"Нужно {cost} Souls.", show_alert=True)
         return
     await db.add_currency(uid, souls=-cost)
-    await _grant_exclusive_pack(uid)
-    await db.log_player(uid, "shop", f"Купил Exclusive Pack за {cost} Souls")
-    await cb.answer("🎁 Exclusive Pack получен! Проверьте Инвентарь и Подарки.", show_alert=True)
-    await render_pack_detail(cb, uid)
+    _, msg = await db.grant_pack(uid, pk)
+    await db.log_player(uid, "shop", f"Купил {pm['name']} за {cost} Souls")
+    await cb.answer(msg, show_alert=True)
+    await render_pack_detail(cb, uid, pk)
 
 
 @router.callback_query(F.data.startswith("shop:gps:"))
@@ -328,24 +351,25 @@ async def cb_shop_gps(cb: CallbackQuery, bot: Bot) -> None:
         await cb.answer(f"Ошибка оплаты: {str(exc)[:140]}", show_alert=True)
 
 
-@router.callback_query(F.data == "shop:packs")
+@router.callback_query(F.data.startswith("shop:packs:"))
 async def cb_shop_packs(cb: CallbackQuery, bot: Bot) -> None:
     uid = cb.from_user.id
     touch_player(uid)
+    pk = cb.data.split(":")[2]
+    pm = PACKS.get(pk)
     u = await db.get_user(uid)
-    if int(u.get("excl_pack_bought") or 0) == 1:
-        await cb.answer("Exclusive Pack уже куплен.", show_alert=True)
+    if not pm or (pm.get("one_time") and await db.has_bought_pack(u, pk)):
+        await cb.answer("Этот пак уже куплен.", show_alert=True)
         return
-    p = EXCLUSIVE_PACK_SPEC
     try:
         await bot.send_invoice(
             chat_id=cb.message.chat.id,
-            title=f"🎁 {p['name']}",
-            description="Withered Golden Freddy + 5x Exclusive Present + 1x Golden Present + 10 Souls + 2 500 Tokens",
-            payload=f"pack:excl1:{uid}",
+            title=f"{pm['ico']} {pm['name']}",
+            description=pm["desc"],
+            payload=f"pack:{pk}:{uid}",
             provider_token="",
             currency="XTR",
-            prices=[LabeledPrice(label=p["name"], amount=int(p["stars"]))],
+            prices=[LabeledPrice(label=pm["name"], amount=int(pm["stars"]))],
         )
         await cb.answer("Счёт Stars отправлен")
     except Exception as exc:
@@ -367,8 +391,10 @@ async def on_pre_checkout(pcq: PreCheckoutQuery) -> None:
         await pcq.answer(ok=True)
         return
     if kind == "pack":
-        if u and int(u.get("excl_pack_bought") or 0) == 1:
-            await pcq.answer(ok=False, error_message="Пак уже куплен.")
+        pk = "excl_pack" if key == "excl1" else key
+        pm = PACKS.get(pk)
+        if not pm or (pm.get("one_time") and await db.has_bought_pack(u, pk)):
+            await pcq.answer(ok=False, error_message="Пак недоступен или уже куплен.")
             return
         await pcq.answer(ok=True)
         return
@@ -397,10 +423,14 @@ async def on_successful_payment(m: Message) -> None:
             blk_buttons([btn_cb("В магазин", "shop:home", style="primary")]),
         ], force_new=True)
     elif kind == "pack":
-        await _grant_exclusive_pack(uid)
-        await db.log_admin(uid, f"Купил Exclusive Pack за {sp.total_amount} Stars")
+        pk = "excl_pack" if key == "excl1" else key
+        pm = PACKS.get(pk)
+        if not pm:
+            return
+        await db.grant_pack(uid, pk)
+        await db.log_admin(uid, f"Купил {pm['name']} за {sp.total_amount} Stars")
         await send_rich_screen(m, [
-            blk_paragraph(rt_bold("🎁 Exclusive Pack получен!")),
-            blk_paragraph("Выданы Withered Golden Freddy, 5x Exclusive Present 1, 1x Golden Present, +10 Souls и +2 500 Tokens."),
-            blk_buttons([btn_cb("🎁 Открыть подарки", "pres:home", style="success"), btn_cb("🐻 Инвентарь", "inv:f:all:0")]),
+            blk_paragraph(rt_bold(f"{pm['ico']} {pm['name']} получен!")),
+            blk_paragraph(pm["desc"]),
+            blk_buttons([btn_cb("🎁 Открыть подарки", "pres:home", style="success"), btn_cb("🐻 Инвентарь", "inv:f:deck:0")]),
         ], force_new=True)

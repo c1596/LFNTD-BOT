@@ -78,9 +78,13 @@ async def render_clans_hub(target: Union[Message, CallbackQuery], uid: int) -> N
         if mk not in claimed and my_crowns >= need:
             ms_btns.append(btn_cb(f"🎁 Забрать {title}", f"cln:ms:{mk}", style="success"))
 
+    u_dw, c_dw = await db.get_clan_daily_wins(uid, cid)
     blocks: List[Dict[str, Any]] = [
         blk_paragraph(rt_bold(f"🏰 [{clan['tag']}] {clan['name']} | 👑 {int(clan['crowns']):,} Crowns")),
-        blk_paragraph(f"Участников: {len(members)}/{clan['max_members']} | Ваш вклад: 👑 {my_crowns:,}"),
+        blk_paragraph(
+            f"Участников: {len(members)}/{clan['max_members']} | Ваш вклад: 👑 {my_crowns:,}\n"
+            f"Лимит побед сегодня: вы {u_dw}/{config.CLAN_DAILY_USER_WINS} | клан {c_dw}/{config.CLAN_DAILY_TOTAL_WINS}"
+        ),
         blk_table(m_rows, headers=["Участник", "Роль", "Вклад"]),
         blk_table(ms_rows, headers=["Личная веха", "Статус", "Награда"]),
     ]
@@ -299,7 +303,7 @@ async def render_trade_picker(target: Union[Message, CallbackQuery], uid: int, t
 
 # -------------------- ОБРАБОТЧИКИ КЛАНОВ, ТОПОВ, РЕФ И ТРЕЙДА --------------------
 
-@router.message(F.text == "🏰 Кланы и Топ")
+@router.message(F.text.in_({"🏰 Кланы", "🏰 Кланы и Топ"}))
 @router.message(Command("clan", "clans"))
 async def msg_clans(m: Message, state: FSMContext) -> None:
     await state.clear()
@@ -308,6 +312,7 @@ async def msg_clans(m: Message, state: FSMContext) -> None:
     await render_clans_hub(m, m.from_user.id)
 
 
+@router.message(F.text == "🏆 Топы")
 @router.message(Command("top"))
 async def cmd_top(m: Message, state: FSMContext) -> None:
     await state.clear()
@@ -405,6 +410,7 @@ async def cb_lb(cb: CallbackQuery) -> None:
     await cb.answer()
 
 
+@router.message(F.text == "👥 Рефералы")
 @router.message(Command("ref", "invite"))
 async def cmd_ref(m: Message, bot: Bot, state: FSMContext) -> None:
     await state.clear()
