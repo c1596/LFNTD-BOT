@@ -1,4 +1,4 @@
-"""Summon-баннер (ротация 1ч, Pity 500, Auto Delete, анти-кликер) и Магазин (5 GP + 2 Пака)."""
+"""Summon (x1/x10/x50, фоновый Auto Summon, полный Auto Delete всех редкостей + Shiny) и Магазин."""
 
 from __future__ import annotations
 
@@ -13,13 +13,22 @@ from aiogram.types import CallbackQuery, LabeledPrice, Message, PreCheckoutQuery
 import config
 from data_fntd import GAMEPASSES, PACKS, PRESENTS, RARITIES, UNITS, fmt_left
 from database import db
-from engine import get_player_bonuses, has_gp, parse_json_list, roll_summon, touch_player
+from engine import (
+    get_auto_summon_info,
+    get_player_bonuses,
+    has_gp,
+    parse_json_list,
+    roll_summon,
+    start_auto_summon,
+    stop_auto_summon,
+    touch_player,
+)
 from rich_ui import blk_buttons, blk_paragraph, blk_table, btn_cb, rt_bold, rt_italic, send_rich_screen
 
 router = Router()
 
 
-# -------------------- 🎲 SUMMON-БАННЕР --------------------
+# -------------------- 🎲 SUMMON-БАННЕР (+ x50 И ФОНОВЫЙ AUTO SUMMON) --------------------
 
 async def render_summon_home(
     target: Union[Message, CallbackQuery],
@@ -31,6 +40,7 @@ async def render_summon_home(
     banner, sec_left = await db.get_or_rotate_banner(force=False)
     cur_units = await db.get_units(uid)
     auto_del = parse_json_list(u.get("auto_delete_json"))
+    as_info = get_auto_summon_info(uid)
 
     b_rows = []
     for rk, rm in RARITIES.items():
@@ -45,8 +55,13 @@ async def render_summon_home(
             f"🪙 {int(u['tokens']):,} Tokens | Места: {len(cur_units)}/{bon['inv_cap']} | "
             f"Pity: {int(u['pity_secret'])}/{config.SECRET_PITY_MAX} | 🍀 x{bon['luck_mult']:g} | ✨ Shiny {config.SHINY_CHANCE_PCT:g}%"
         ),
-        blk_table(b_rows, headers=["Редкость", "В бусте (x3 шанс)", "Шанс"]),
     ]
+    if as_info:
+        blocks.append(blk_paragraph(
+            rt_bold("🤖 Auto Summon активен: "),
+            f"круток {as_info['rolls']} | сохранено {as_info['kept']} | удалено {as_info['deleted']} (КД {as_info['cd']:g}с)",
+        ))
+    blocks.append(blk_table(b_rows, headers=["Редкость", "В бусте (x3 шанс)", "Шанс"]))
 
     if last_summary:
         counts: Dict[str, int] = {}
@@ -55,38 +70,67 @@ async def render_summon_home(
             r_ico = RARITIES[m["rar"]]["ico"]
             lbl = f"{r_ico}{'✨' if item['shiny'] else ''} {m['name']}{' (🗑)' if item['deleted'] else ''}"
             counts[lbl] = counts.get(lbl, 0) + 1
-        blocks.append(blk_paragraph(rt_bold("Выпало: "), ", ".join(f"{k} x{v}" for k, v in counts.items())))
+        top_items = sorted(counts.items(), key=lambda kv: kv[1], reverse=True)[:8]
+        more_s = f" (+{len(counts) - 8} видов)" if len(counts) > 8 else ""
+        blocks.append(blk_paragraph(rt_bold("Выпало: "), ", ".join(f"{k} x{v}" for k, v in top_items) + more_s))
         if last_summary.get("rare_hits"):
             blocks.append(blk_paragraph(rt_bold("🚨 РЕДКИЙ ДРОП: "), ", ".join(last_summary["rare_hits"])))
 
     blocks.append(blk_buttons([
-        btn_cb(f"🎲 Summon 1 ({config.SUMMON_COST_1}🪙)", "sum:roll:1", style="success"),
-        btn_cb(f"🎲 Summon 10 ({config.SUMMON_COST_10}🪙)", "sum:roll:10", style="primary"),
+        btn_cb(f"🎲 x1 ({config.SUMMON_COST_1}🪙)", "sum:roll:1", style="success"),
+        btn_cb(f"🎲 x10 ({config.SUMMON_COST_10}🪙)", "sum:roll:10", style="primary"),
+        btn_cb(f"🔥 x50 ({config.SUMMON_COST_50:,}🪙)", "sum:roll:50", style="danger"),
     ]))
+
+    if as_info:
+        blocks.append(blk_buttons([
+            btn_cb(f"⏹ Стоп Auto Summon ({as_info['rolls']})", "sum:autostop", style="danger"),
+            btn_cb("🔄 Обновить", "sum:home"),
+        ]))
+    else:
+        cd_s = f"{config.AUTO_SUMMON_CD_QUICK if bon['has_quick_open'] else config.AUTO_SUMMON_CD_NORMAL:g}с"
+        blocks.append(blk_buttons([
+            btn_cb(f"🤖 Auto Summon x10 ({cd_s})", "sum:autostart", style="primary"),
+            btn_cb(f"🗑 Auto Delete ({len(auto_del)})", "sum:ad"),
+        ]))
+
     blocks.append(blk_buttons([
-        btn_cb(f"🗑 Auto Delete ({len(auto_del)})", "sum:ad"),
         btn_cb("🐻 Инвентарь", "inv:f:deck:0"),
         btn_cb("⚔️ Карты", "play:tab:g1"),
     ]))
     await send_rich_screen(target, blocks)
 
 
+# -------------------- 🗑 РАСШИРЕННЫЙ AUTO DELETE (ВСЕ 6 РЕДКОСТЕЙ + SHINY) --------------------
+
 async def render_autodel_screen(target: Union[Message, CallbackQuery], uid: int) -> None:
     u = await db.get_user(uid)
     cur = set(parse_json_list(u.get("auto_delete_json")))
+    del_sh = "shiny" in cur
+
     t_rows = []
     btns: List[Dict[str, Any]] = []
-    for rk in ("uncommon", "rare", "epic"):
+    for rk in ("uncommon", "rare", "epic", "mythical", "secret", "nightmare"):
         rm = RARITIES[rk]
         on = rk in cur
         t_rows.append([rt_bold(f"{rm['ico']} {rm['name']}"), "🗑 Удаляется" if on else "✅ Остаётся"])
-        btns.append(btn_cb(f"{rm['name']}: {'вкл' if on else 'выкл'}", f"sum:adt:{rk}", style="danger" if on else "success"))
+        btns.append(btn_cb(f"{rm['ico']} {rm['name'][:7]}: {'🗑' if on else '✅'}", f"sum:adt:{rk}", style="danger" if on else "success"))
+
+    t_rows.append([rt_bold("✨ Shiny-версии"), "🗑 Удалять тоже" if del_sh else "🛡 Всегда сохранять"])
 
     await send_rich_screen(target, [
-        blk_paragraph(rt_bold("🗑 Auto Delete (сохраняется навсегда)")),
-        blk_paragraph(rt_italic("Mythical, Secret, Nightmare и ✨ Shiny защищены от автоудаления.")),
+        blk_paragraph(rt_bold("🗑 Auto Delete — все редкости и Shiny")),
+        blk_paragraph(rt_italic("Если «✨ Shiny» выключено — любые Shiny-юниты всегда сохраняются.")),
         blk_table(t_rows, headers=["Редкость", "Статус"]),
-        blk_buttons(btns),
+        blk_buttons(btns[:3]),
+        blk_buttons(btns[3:6]),
+        blk_buttons([
+            btn_cb(
+                f"✨ Автоудалять Shiny: {'ВКЛ 🗑' if del_sh else 'ВЫКЛ 🛡'}",
+                "sum:adt:shiny",
+                style="danger" if del_sh else "success",
+            ),
+        ]),
         blk_buttons([btn_cb("Назад в Summon", "sum:home", style="primary")]),
     ])
 
@@ -123,6 +167,24 @@ async def cb_sum_roll(cb: CallbackQuery) -> None:
     await cb.answer("🚨 РЕДКИЙ ДРОП!" if res.get("rare_hits") else msg, show_alert=bool(res.get("rare_hits")))
 
 
+@router.callback_query(F.data == "sum:autostart")
+async def cb_sum_autostart(cb: CallbackQuery, bot: Bot) -> None:
+    uid = cb.from_user.id
+    touch_player(uid)
+    ok, msg = await start_auto_summon(uid, bot, cb.message.chat.id)
+    await cb.answer(msg, show_alert=not ok)
+    await render_summon_home(cb, uid)
+
+
+@router.callback_query(F.data == "sum:autostop")
+async def cb_sum_autostop(cb: CallbackQuery) -> None:
+    uid = cb.from_user.id
+    touch_player(uid)
+    _, msg = stop_auto_summon(uid)
+    await cb.answer(msg, show_alert=True)
+    await render_summon_home(cb, uid)
+
+
 @router.callback_query(F.data == "sum:ad")
 async def cb_sum_ad(cb: CallbackQuery) -> None:
     touch_player(cb.from_user.id)
@@ -134,6 +196,9 @@ async def cb_sum_ad(cb: CallbackQuery) -> None:
 async def cb_sum_adt(cb: CallbackQuery) -> None:
     touch_player(cb.from_user.id)
     rk = cb.data.split(":")[2]
+    if rk not in ("uncommon", "rare", "epic", "mythical", "secret", "nightmare", "shiny"):
+        await cb.answer()
+        return
     u = await db.get_user(cb.from_user.id)
     cur = set(parse_json_list(u.get("auto_delete_json")))
     if rk in cur:
@@ -145,15 +210,13 @@ async def cb_sum_adt(cb: CallbackQuery) -> None:
     await cb.answer("Сохранено")
 
 
-# -------------------- 🛒 МАГАЗИН (5 ГЕЙМПАССОВ + 2 ПАКА СО СКРИНОВ) --------------------
+# -------------------- 🛒 МАГАЗИН (5 ГЕЙМПАССОВ + СТРОГО 2 ПАКА) --------------------
 
 async def render_shop_home(target: Union[Message, CallbackQuery], uid: int) -> None:
     u = await db.get_user(uid)
     owned = set(parse_json_list(u.get("gamepasses_json")))
 
-    gp_rows = []
-    gp_btn_rows: List[Dict[str, Any]] = []
-    buf: List[Dict[str, Any]] = []
+    gp_rows, gp_btn_rows, buf = [], [], []
     for gk, m in GAMEPASSES.items():
         is_o = gk in owned
         gp_rows.append([rt_bold(f"{m['ico']} {m['name']}"), "✅ Куплен" if is_o else f"⭐ {m['stars']} / 👻 {m['souls']}"])
@@ -164,13 +227,12 @@ async def render_shop_home(target: Union[Message, CallbackQuery], uid: int) -> N
     if buf:
         gp_btn_rows.append(blk_buttons(buf))
 
-    pk_rows = []
-    pk_btns: List[Dict[str, Any]] = []
+    pk_rows, pk_btns = [], []
     for pk, pm in PACKS.items():
         is_b = await db.has_bought_pack(u, pk)
         pk_rows.append([
             rt_bold(f"{pm['ico']} {pm['name']}"),
-            "✅ Куплен" if (pm.get("one_time") and is_b) else f"⭐ {pm['stars']} / 👻 {pm['souls']}",
+            "✅ Куплен" if (pm.get("one_time") and is_b) else f"⭐ {pm['stars']} / 👻 {pm['souls']:,}",
         ])
         pk_btns.append(btn_cb(
             f"{'✅ ' if is_b else pm['ico'] + ' '}{pm['name'][:15]}",
@@ -201,14 +263,14 @@ async def render_gp_detail(target: Union[Message, CallbackQuery], uid: int, gk: 
         blk_table([
             [rt_bold("Эффект"), m["desc"]],
             [rt_bold("Stars"), f"⭐ {m['stars']} Telegram Stars"],
-            [rt_bold("Souls"), f"👻 {m['souls']} Souls (есть {int(u['souls']):,})"],
+            [rt_bold("Souls"), f"👻 {m['souls']:,} Souls (есть {int(u['souls']):,})"],
             [rt_bold("Статус"), "✅ Куплен" if is_o else "Не куплен"],
         ]),
     ]
     if not is_o:
         blocks.append(blk_buttons([
             btn_cb(f"⭐ Купить ({m['stars']})", f"shop:gps:{gk}", style="danger"),
-            btn_cb(f"👻 Купить ({m['souls']})", f"shop:gpg:{gk}", style="success"),
+            btn_cb(f"👻 Купить ({m['souls']:,})", f"shop:gpg:{gk}", style="success"),
         ]))
     blocks.append(blk_buttons([btn_cb("Назад в Магазин", "shop:home")]))
     await send_rich_screen(target, blocks)
@@ -232,14 +294,14 @@ async def render_pack_detail(target: Union[Message, CallbackQuery], uid: int, pa
             [rt_bold("Юнит"), unit_s],
             [rt_bold("Подарки"), pres_s],
             [rt_bold("Валюта"), cur_s],
-            [rt_bold("Цена"), f"⭐ {pm['stars']} Stars / 👻 {pm['souls']} Souls (1 раз на аккаунт)"],
+            [rt_bold("Цена"), f"⭐ {pm['stars']} Stars / 👻 {pm['souls']:,} Souls (1 раз на аккаунт)"],
             [rt_bold("Статус"), "✅ Уже куплен" if bought else "Доступен"],
         ]),
     ]
     if not bought:
         blocks.append(blk_buttons([
             btn_cb(f"⭐ Купить ({pm['stars']})", f"shop:packs:{pack_key}", style="danger"),
-            btn_cb(f"👻 Купить ({pm['souls']})", f"shop:packg:{pack_key}", style="success"),
+            btn_cb(f"👻 Купить ({pm['souls']:,})", f"shop:packg:{pack_key}", style="success"),
         ]))
     blocks.append(blk_buttons([btn_cb("Назад в Магазин", "shop:home")]))
     await send_rich_screen(target, blocks)
@@ -295,7 +357,7 @@ async def cb_shop_gpg(cb: CallbackQuery) -> None:
         await cb.answer("Уже куплен.", show_alert=True)
         return
     if int(u["souls"]) < int(m["souls"]):
-        await cb.answer(f"Нужно {m['souls']} Souls.", show_alert=True)
+        await cb.answer(f"Нужно {m['souls']:,} Souls.", show_alert=True)
         return
     await db.add_currency(uid, souls=-int(m["souls"]))
     await db.grant_gamepass(uid, gk)
@@ -318,7 +380,7 @@ async def cb_shop_packg(cb: CallbackQuery) -> None:
         return
     cost = int(pm["souls"])
     if int(u["souls"]) < cost:
-        await cb.answer(f"Нужно {cost} Souls.", show_alert=True)
+        await cb.answer(f"Нужно {cost:,} Souls.", show_alert=True)
         return
     await db.add_currency(uid, souls=-cost)
     _, msg = await db.grant_pack(uid, pk)

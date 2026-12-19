@@ -1,12 +1,11 @@
-"""Главное меню (расширенная клавиатура), переработанные авто-бои Game 1-2 / Endless 1-2, анти-кликер, AFK и Профиль."""
+"""Главное меню, быстрые понятные бои (без скипа, 1x / 1.5x за 1 победу), AFK Area, анти-кликер и Профиль."""
 
 from __future__ import annotations
 
 import asyncio
 import time
-from collections import defaultdict
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Union
 
 from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandStart
@@ -64,7 +63,7 @@ class PromoFSM(StatesGroup):
 
 
 def main_reply_kb(is_admin: bool = False) -> ReplyKeyboardMarkup:
-    """Расширенная удобная клавиатура (18 кнопок в 3 колонки — всё доступно сразу)."""
+    """Расширенная клавиатура (18 кнопок в 3 колонки)."""
     rows = [
         [KeyboardButton(text="⚔️ Карты"),      KeyboardButton(text="♾ Endless"),    KeyboardButton(text="🎲 Summon")],
         [KeyboardButton(text="🐻 Инвентарь"),  KeyboardButton(text="🔮 Энчанты"),   KeyboardButton(text="🎁 Подарки")],
@@ -105,7 +104,19 @@ def _display_name_with_tags(u: Dict[str, Any]) -> str:
     return " ".join(parts)
 
 
-# -------------------- 🛡 ЭКРАН АНТИ-АВТОКЛИКЕРА --------------------
+def _cleanup_stale_battle(uid: int) -> None:
+    """Сбрасывает зависшую сессию боя (если цикл не тикал >15с — фикс залипания кнопки Играть)."""
+    st = ACTIVE_BATTLES.get(uid)
+    if not st:
+        return
+    if st.get("status") not in ("active", "checkpoint"):
+        ACTIVE_BATTLES.pop(uid, None)
+        return
+    if st.get("status") == "active" and (time.monotonic() - float(st.get("last_tick_at") or 0.0)) > 15.0:
+        st["running"] = False
+
+
+# -------------------- 🛡 АНТИ-АВТОКЛИКЕР --------------------
 
 async def render_macro_screen(target: Union[Message, CallbackQuery], uid: int, note: str = "") -> None:
     ch = get_macro_challenge(uid)
@@ -145,6 +156,7 @@ async def cmd_start(m: Message, state: FSMContext) -> None:
     u, is_new = await db.ensure_user(uid, m.from_user.username or "", m.from_user.full_name or "")
     await db.inc_setting("visits", 1)
     await db.get_playtime_state(uid)
+    await db.deduplicate_user_deck(uid)
 
     ref_note = ""
     parts = (m.text or "").split(maxsplit=1)
@@ -169,7 +181,7 @@ async def cmd_start(m: Message, state: FSMContext) -> None:
         ),
         blk_table([
             [rt_bold("Баланс"), f"🪙 {int(u['tokens']):,} Tokens | 👻 {int(u['souls']):,} Souls"],
-            [rt_bold("Колода"), f"{d_sum['count']}/{config.DECK_SIZE} юнитов | ⚡ {fmt_num(d_sum['total_dps'])} DPS"],
+            [rt_bold("Колода"), f"{d_sum['count']}/{config.DECK_SIZE} уник. юнитов | ⚡ {fmt_num(d_sum['total_dps'])} DPS"],
             [rt_bold("Прогресс"), f"🏆 {int(u['wins'])} побед | 🎟 Pass: Ур. {bp_lvl}/30"],
             [rt_bold("Endless"), f"Endless 1: W{int(u['endless1_best'])} | Endless 2: W{int(u['endless2_best'])}"],
         ]),
@@ -193,6 +205,7 @@ async def render_play_hub(target: Union[Message, CallbackQuery], uid: int, tab: 
     if get_macro_challenge(uid):
         await render_macro_screen(target, uid)
         return
+    _cleanup_stale_battle(uid)
     if uid in ACTIVE_BATTLES and ACTIVE_BATTLES[uid]["status"] in ("active", "checkpoint"):
         await _render_live_battle_frame(target, uid)
         return
@@ -250,8 +263,8 @@ async def render_play_hub(target: Union[Message, CallbackQuery], uid: int, tab: 
     elif tab == "endless":
         has_g2 = "2.1" in unlocked
         blocks.append(blk_table([
-            [rt_bold("♾ Endless 1"), f"Рекорд: W{int(u['endless1_best'])}", "Доступен (чекпоинт каждые 10 волн)"],
-            [rt_bold("♾ Endless 2"), f"Рекорд: W{int(u['endless2_best'])}", "Доступен (+35% Tokens, Puppet Present)" if has_g2 else "🔒 Откройте 2.1"],
+            [rt_bold("♾ Endless 1"), f"Рекорд: W{int(u['endless1_best'])}", "Чекпоинт каждые 10 волн"],
+            [rt_bold("♾ Endless 2"), f"Рекорд: W{int(u['endless2_best'])}", "+25% Tokens, шанс Puppet Present" if has_g2 else "🔒 Откройте 2.1"],
         ], headers=["Режим", "Рекорд", "Особенности"]))
         blocks.append(blk_buttons([
             btn_cb("▶️ Старт Endless 1", "play:end:1", style="success"),
@@ -262,10 +275,11 @@ async def render_play_hub(target: Union[Message, CallbackQuery], uid: int, tab: 
         afk_ts = int(u.get("afk_started_at") or 0)
         if afk_ts > 0:
             el = max(0, int(time.time()) - afk_ts)
-            capped = min(el, config.AFK_MAX_MINUTES * 60)
+            capped = min(el, int(config.AFK_MAX_MINUTES) * 60)
             blocks.append(blk_table([
                 [rt_bold("Статус AFK Area"), f"🟢 Активен ({fmt_left(capped)} / {config.AFK_MAX_MINUTES}м)"],
-                [rt_bold("Доход"), "~5 Tokens/мин + шанс Souls после 30м и 60м"],
+                [rt_bold("Доход"), "22 Tokens/мин | 1 Soul каждые 20м"],
+                [rt_bold("Бонусы времени"), "60м -> 1x Rare Present | 120м -> Epic / Exclusive Present"],
             ]))
             blocks.append(blk_buttons([
                 btn_cb("🎁 Забрать AFK лут", "afk:claim", style="success"),
@@ -274,7 +288,8 @@ async def render_play_hub(target: Union[Message, CallbackQuery], uid: int, tab: 
         else:
             blocks.append(blk_table([
                 [rt_bold("Статус AFK Area"), "⚪️ Не запущен"],
-                [rt_bold("Лимит сессии"), f"До {config.AFK_MAX_MINUTES} минут (пассивные Tokens и Souls)"],
+                [rt_bold("Доход (до 120 мин)"), "22 Tokens/мин (2 640🪙 за 2ч) + 1 Soul / 20м (6👻 за 2ч)"],
+                [rt_bold("Подарки"), "60м: Rare Present | 120м: Epic Present (15% Ex1 Present)"],
             ]))
             blocks.append(blk_buttons([btn_cb("💤 Войти в AFK Area", "afk:start", style="success")]))
 
@@ -306,9 +321,11 @@ async def render_map_difficulty(target: Union[Message, CallbackQuery], uid: int,
         t_rows.append([rt_bold(f"{d['ico']} {d['name']}"), f"~{t_rew}🪙", extra_s])
         btns.append(btn_cb(f"{d['ico']} {d['name']}", f"play:go:{map_id}:{dk}", style="danger" if dk == "nightmare" else "primary"))
 
+    has_fast = int(u.get("wins") or 0) >= 1
+    spd_hint = "Скорость 1.5x разблокирована." if has_fast else "Скорость 1.5x откроется после 1 победы."
     await send_rich_screen(target, [
         blk_paragraph(rt_bold(f"🗺 {mp['id']} {mp['name']} | Босс: {mp['boss']}")),
-        blk_paragraph(rt_italic("Авто-бой (3 волны + Босс): ваши башни стреляют по реальному КД и Range.")),
+        blk_paragraph(rt_italic(f"3 динамичные волны (Волна 1 -> Волна 2 -> Босс). {spd_hint}")),
         blk_table(t_rows, headers=["Сложность", "Награда", "Бонусы"]),
         blk_buttons(btns[:3]),
         blk_buttons(btns[3:]),
@@ -316,51 +333,52 @@ async def render_map_difficulty(target: Union[Message, CallbackQuery], uid: int,
     ])
 
 
-# -------------------- ПЕРЕРАБОТАННЫЙ ЖИВОЙ АВТО-БОЙ (БЕЗ OVERCLOCK) --------------------
+# -------------------- ПОНЯТНЫЙ ЖИВОЙ АВТО-БОЙ (БЕЗ СКИПА, ТОЛЬКО 1x / 1.5x) --------------------
 
-def _build_live_battle_blocks(st: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _build_live_battle_blocks(st: Dict[str, Any], can_fast: bool) -> List[Dict[str, Any]]:
     mode = st["mode"]
-    w_lbl = f"Волна {st['wave']}/4" if mode == "story" else f"Endless Волна {st['wave']}"
-    spd = int(st.get("speed") or 2)
+    w_lbl = f"Волна {st['wave']}/{st['max_waves']}" if mode == "story" else f"Endless Волна {st['wave']}"
+    fast = bool(st.get("fast_mode")) and can_fast
+    spd_lbl = "1.5x" if fast else "1x"
 
     alive_e = [e for e in st["enemies"] if e["hp"] > 0]
     alive_e.sort(key=lambda e: float(e["dist"]))
+    nearest_dist = float(alive_e[0]["dist"]) if alive_e else 999.0
 
     e_lines: List[str] = []
     for e in alive_e[:5]:
         fx = ("🔥" if e.get("burn") else "") + ("❄️" if e.get("slow") else "") + ("⚡" if e.get("stun") else "")
         b_tag = "👑 " if e.get("is_boss") else ""
         e_lines.append(
-            f"• {b_tag}{e['name'][:17]}{fx}  {make_hp_bar(e['hp'], e['max_hp'], 5)}  {fmt_num(e['hp'])} HP ({e['dist']:.1f}м)"
+            f"• {b_tag}{e['name'][:17]}{fx}  {make_hp_bar(e['hp'], e['max_hp'], 5)}  {fmt_num(e['hp'])} HP · {e['dist']:.1f}м"
         )
     if not e_lines:
         e_lines.append("• Волна зачищена!")
 
-    # Группируем одинаковые башни в отряде, чтобы не было 3 одинаковых строчек
-    grouped: Dict[Tuple[str, str, float], List[Dict[str, Any]]] = defaultdict(list)
     tot_dps = 0.0
+    tw_lines: List[str] = []
     for tw in st["towers"]:
         tot_dps += float(tw["dps"])
-        grouped[(tw["name"], tw["atk_type"], float(tw["range"]))].append(tw)
-
-    tw_lines: List[str] = []
-    for (nm, atype, rng), grp in grouped.items():
-        qty_s = f" ×{len(grp)}" if len(grp) > 1 else ""
-        if atype == "Booster":
-            tw_lines.append(f"• {nm}{qty_s} (Booster) — +{grp[0]['boost_pct']:g}% DMG")
+        if tw["atk_type"] == "Booster":
+            tw_lines.append(f"• 📡 {tw['name']} — +{tw['boost_pct']:g}% DMG отряду")
+            continue
+        in_rng = nearest_dist <= float(tw["range"]) + 0.01
+        if not in_rng:
+            state_s = f"👁 ждёт (R:{tw['range']:g}м)"
+        elif float(tw["cd_left"]) <= 0.15:
+            state_s = "🟢 бьёт"
         else:
-            min_cd = min(float(x["cd_left"]) for x in grp)
-            st_cd = "🟢 готов" if min_cd <= 0.15 else f"⏳ {min_cd:.1f}с"
-            tw_lines.append(f"• {nm}{qty_s} ({atype}, R:{rng:g}) — {st_cd}")
+            state_s = f"⏳ {tw['cd_left']:.1f}с"
+        tw_lines.append(f"• {tw['name']} ({tw['atk_type']}, {fmt_num(tw['dps'])} DPS) — {state_s}")
 
     blocks: List[Dict[str, Any]] = [
         blk_paragraph(rt_bold(f"⚔️ {st['title']} • {w_lbl}")),
         blk_paragraph(
-            f"🛡 База: {make_hp_bar(st['base_hp'], st['max_base_hp'], 6)} {st['base_hp']}/{st['max_base_hp']} HP  |  ⏱ {st['elapsed']:.1f}с  |  ⚡ {spd}x"
+            f"🛡 База: {make_hp_bar(st['base_hp'], st['max_base_hp'], 6)} {st['base_hp']}/{st['max_base_hp']} HP  |  ⏱ {st['elapsed']:.0f}с  |  ⚡ {spd_lbl}"
         ),
-        blk_paragraph(rt_bold("👾 Враги на линии:\n"), "\n".join(e_lines)),
+        blk_paragraph(rt_bold("👾 Враги (дист. до Базы):\n"), "\n".join(e_lines)),
         blk_paragraph(rt_bold(f"🐻 Отряд (⚡ {fmt_num(tot_dps)} DPS):\n"), "\n".join(tw_lines)),
-        blk_paragraph(rt_italic("\n".join(st.get("logs") or []))),
+        blk_paragraph(rt_italic(str(st.get("last_summary") or ""))),
     ]
 
     if st["status"] == "checkpoint":
@@ -373,11 +391,15 @@ def _build_live_battle_blocks(st: Dict[str, Any]) -> List[Dict[str, Any]]:
             btn_cb(f"🔥 На Волну {st['wave'] + 1}", "btl:cont", style="danger"),
         ]))
     else:
-        blocks.append(blk_buttons([
-            btn_cb(f"⚡ Скорость: {spd}x", "btl:spd", style="primary"),
-            btn_cb("⏭ Скип", "btl:skip", style="danger"),
-            btn_cb("🏳️ Выйти", "btl:quit"),
-        ]))
+        spd_btn = (
+            btn_cb(f"⚡ Скорость: {spd_lbl}", "btl:spd", style="success" if fast else "primary")
+            if can_fast else
+            btn_cb("🔒 1.5x (1 победа)", "btl:spd")
+        )
+        row_ctrl = [spd_btn, btn_cb("🏳️ Выйти", "btl:quit")]
+        if not st.get("running"):
+            row_ctrl.insert(0, btn_cb("▶️ Продолжить", "btl:resume", style="success"))
+        blocks.append(blk_buttons(row_ctrl))
     return blocks
 
 
@@ -385,7 +407,9 @@ async def _render_live_battle_frame(target: Union[Message, CallbackQuery], uid: 
     st = ACTIVE_BATTLES.get(uid)
     if not st:
         return
-    await send_rich_screen(target, _build_live_battle_blocks(st))
+    u = await db.get_user(uid)
+    can_fast = bool(u and int(u.get("wins") or 0) >= 1)
+    await send_rich_screen(target, _build_live_battle_blocks(st, can_fast))
 
 
 async def _render_battle_finish(
@@ -410,7 +434,7 @@ async def _render_battle_finish(
         if res.get("unlocked_next"):
             rows.append([rt_bold("🗺 Открыта карта"), f"{res['unlocked_next']} {MAP_BY_ID[res['unlocked_next']]['name']}"])
         if res.get("badges"):
-            rows.append([rt_bold("🏅 Значки"), "; ".join(res["badges"])])
+            rows.append([rt_bold("🏅 Новое"), "; ".join(res["badges"])])
 
         if res.get("ref_activated") and bot:
             try:
@@ -456,40 +480,29 @@ async def _render_battle_finish(
 
 
 async def _run_live_battle_task(cb: CallbackQuery, uid: int, bot: Bot) -> None:
-    """Анимированный авто-бой: обновляет одно сообщение в реальном времени (как в SVTD Cards, но чище)."""
+    """Плавный быстрый авто-бой (1x = 0.90с/шаг, 1.5x = 0.58с/шаг, без скипа)."""
     st = ACTIVE_BATTLES.get(uid)
     if not st or st.get("running"):
         return
     st["running"] = True
+    st["last_tick_at"] = time.monotonic()
 
     try:
+        u = await db.get_user(uid)
+        can_fast = bool(u and int(u.get("wins") or 0) >= 1)
         await _render_live_battle_frame(cb, uid)
-        tick = 0
+
         while ACTIVE_BATTLES.get(uid) is st and st["status"] == "active":
             if st.get("quit_req"):
                 break
-            if st.get("skip_req"):
-                for _ in range(200):
-                    step_battle_turn(st)
-                    if st["status"] != "active":
-                        break
-                break
-
-            spd = int(st.get("speed") or 2)
-            delay = 1.10 if spd <= 1 else (0.72 if spd == 2 else 0.42)
+            delay = 0.58 if (st.get("fast_mode") and can_fast) else 0.90
             await asyncio.sleep(delay)
 
             if ACTIVE_BATTLES.get(uid) is not st or st.get("quit_req"):
                 break
-            if st.get("skip_req"):
-                continue
 
-            prev_wave = int(st["wave"])
             step_battle_turn(st)
-            tick += 1
-
-            # При 3x редактируем чуть реже, чтобы не ловить флуд-лимит Telegram, но всегда на смене волны
-            if st["status"] == "active" and (spd < 3 or tick % 2 == 0 or int(st["wave"]) != prev_wave):
+            if st["status"] == "active":
                 await _render_live_battle_frame(cb, uid)
 
         if ACTIVE_BATTLES.get(uid) is not st:
@@ -518,7 +531,7 @@ async def _run_live_battle_task(cb: CallbackQuery, uid: int, bot: Bot) -> None:
         st["running"] = False
 
 
-# -------------------- ОБРАБОТЧИКИ КНОПОК ИГРЫ, БОЯ И AFK --------------------
+# -------------------- ОБРАБОТЧИКИ ИГРЫ, БОЯ И AFK --------------------
 
 @router.message(F.text.in_({"⚔️ Карты", "⚔️ Играть"}))
 @router.message(Command("play", "battle"))
@@ -572,7 +585,8 @@ async def cb_play_go(cb: CallbackQuery, bot: Bot) -> None:
         await cb.answer(err_m, show_alert=False)
         return
 
-    if uid in ACTIVE_BATTLES and ACTIVE_BATTLES[uid]["status"] == "active":
+    _cleanup_stale_battle(uid)
+    if uid in ACTIVE_BATTLES and ACTIVE_BATTLES[uid]["status"] == "active" and ACTIVE_BATTLES[uid].get("running"):
         await cb.answer("Бой уже идёт!", show_alert=False)
         return
     cd = get_battle_cd_left(uid)
@@ -585,12 +599,16 @@ async def cb_play_go(cb: CallbackQuery, bot: Bot) -> None:
     if map_id not in set(parse_json_list(u.get("unlocked_maps_json"))):
         await cb.answer("Карта ещё закрыта.", show_alert=True)
         return
+
+    await db.deduplicate_user_deck(uid)
     deck = await db.get_units(uid, only_deck=True)
     if not deck:
         await cb.answer("Колода пуста! Поставьте юнитов в Инвентаре.", show_alert=True)
         return
 
-    create_story_battle(uid, map_id, diff, deck, speed=int(u.get("battle_speed") or 2))
+    can_fast = int(u.get("wins") or 0) >= 1
+    fast_on = can_fast and (int(u.get("battle_speed") or 1) >= 2)
+    create_story_battle(uid, map_id, diff, deck, fast_mode=fast_on)
     await cb.answer("⚔️ Бой начался!")
     asyncio.create_task(_run_live_battle_task(cb, uid, bot))
 
@@ -606,7 +624,8 @@ async def cb_play_end(cb: CallbackQuery, bot: Bot) -> None:
         await cb.answer(err_m, show_alert=False)
         return
 
-    if uid in ACTIVE_BATTLES and ACTIVE_BATTLES[uid]["status"] == "active":
+    _cleanup_stale_battle(uid)
+    if uid in ACTIVE_BATTLES and ACTIVE_BATTLES[uid]["status"] == "active" and ACTIVE_BATTLES[uid].get("running"):
         await cb.answer("Бой уже идёт!", show_alert=False)
         return
     cd = get_battle_cd_left(uid)
@@ -619,12 +638,16 @@ async def cb_play_end(cb: CallbackQuery, bot: Bot) -> None:
     if g_num == 2 and "2.1" not in set(parse_json_list(u.get("unlocked_maps_json"))):
         await cb.answer("Откройте карту 2.1 (пройдите Game 1), чтобы играть в Endless 2.", show_alert=True)
         return
+
+    await db.deduplicate_user_deck(uid)
     deck = await db.get_units(uid, only_deck=True)
     if not deck:
         await cb.answer("Колода пуста!", show_alert=True)
         return
 
-    create_endless_battle(uid, g_num, deck, speed=int(u.get("battle_speed") or 2))
+    can_fast = int(u.get("wins") or 0) >= 1
+    fast_on = can_fast and (int(u.get("battle_speed") or 1) >= 2)
+    create_endless_battle(uid, g_num, deck, fast_mode=fast_on)
     await cb.answer(f"♾ Endless {g_num} начался!")
     asyncio.create_task(_run_live_battle_task(cb, uid, bot))
 
@@ -637,24 +660,27 @@ async def cb_btl_spd(cb: CallbackQuery) -> None:
     if not st:
         await cb.answer("Бой не активен.")
         return
-    nxt = (int(st.get("speed") or 2) % 3) + 1
-    st["speed"] = nxt
-    await db.update_user(uid, battle_speed=nxt)
-    await cb.answer(f"⚡ Скорость боя: {nxt}x")
+    u = await db.get_user(uid)
+    if int((u or {}).get("wins") or 0) < 1:
+        await cb.answer("🔒 Скорость 1.5x откроется после вашей 1-й победы!", show_alert=True)
+        return
+    nxt_fast = not bool(st.get("fast_mode"))
+    st["fast_mode"] = nxt_fast
+    await db.update_user(uid, battle_speed=2 if nxt_fast else 1)
+    await cb.answer("⚡ Скорость: 1.5x" if nxt_fast else "⚡ Скорость: 1x")
 
 
-@router.callback_query(F.data == "btl:skip")
-async def cb_btl_skip(cb: CallbackQuery, bot: Bot) -> None:
+@router.callback_query(F.data == "btl:resume")
+async def cb_btl_resume(cb: CallbackQuery, bot: Bot) -> None:
     uid = cb.from_user.id
     touch_player(uid)
     st = ACTIVE_BATTLES.get(uid)
     if not st or st["status"] != "active":
-        await cb.answer("Бой не активен.")
+        await render_play_hub(cb, uid, "g1")
+        await cb.answer()
         return
-    st["skip_req"] = True
-    await cb.answer("⏭ Пропускаем до итога...")
-    if not st.get("running"):
-        asyncio.create_task(_run_live_battle_task(cb, uid, bot))
+    await cb.answer("▶️ Продолжаем бой!")
+    asyncio.create_task(_run_live_battle_task(cb, uid, bot))
 
 
 @router.callback_query(F.data == "btl:cont")
@@ -707,14 +733,14 @@ async def cb_afk_start(cb: CallbackQuery) -> None:
     touch_player(uid)
     await db.update_user(uid, afk_started_at=int(time.time()))
     await render_play_hub(cb, uid, "afk")
-    await cb.answer("AFK Area запущена!")
+    await cb.answer("AFK Area запущена (до 120м)!")
 
 
 @router.callback_query(F.data == "afk:claim")
 async def cb_afk_claim(cb: CallbackQuery) -> None:
     uid = cb.from_user.id
     touch_player(uid)
-    ok, msg = await claim_afk_area(uid)
+    _, msg = await claim_afk_area(uid)
     await cb.answer(msg, show_alert=True)
     await render_play_hub(cb, uid, "afk")
 
@@ -769,9 +795,7 @@ async def render_badges_screen(target: Union[Message, CallbackQuery], uid: int) 
 
 async def render_update_logs_list(target: Union[Message, CallbackQuery]) -> None:
     logs = await db.list_update_logs()
-    t_rows = []
-    btn_rows: List[Dict[str, Any]] = []
-    buf: List[Dict[str, Any]] = []
+    t_rows, btn_rows, buf = [], [], []
     for row in logs[:12]:
         t_rows.append([rt_bold(str(row["version"])), str(row["title"])[:38]])
         buf.append(btn_cb(str(row["version"]), f"ulog:v:{row['id']}", style="primary"))

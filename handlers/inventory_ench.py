@@ -1,9 +1,9 @@
-"""Инвентарь по категориям (без уровней юнитов), Колода, Энчанты до Shadow, Подарки и Индекс."""
+"""Инвентарь по категориям, подробные статистики юнитов, массовая продажа (вкл. Myth/Sec), Энчанты + Авторолл и Подарки."""
 
 from __future__ import annotations
 
 from collections import Counter
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from aiogram import F, Router
 from aiogram.filters import Command
@@ -12,7 +12,9 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 import config
 from data_fntd import (
+    ATK_TYPE_DETAILS,
     ATK_TYPE_LABELS,
+    ENCHANT_AUTOROLL_TARGETS,
     ENCHANTS,
     EXCLUSIVE_1_REQUIRED,
     PRESENTS,
@@ -23,6 +25,7 @@ from data_fntd import (
 )
 from database import db
 from engine import (
+    autoroll_unit_enchant,
     calc_deck_summary,
     calc_unit_stats,
     equip_best_deck,
@@ -72,31 +75,32 @@ async def render_inventory(target: Union[Message, CallbackQuery], uid: int, cat:
     d_sum = calc_deck_summary(deck)
     bp = float(d_sum["booster_pct"])
 
-    # Считаем количество по редкостям для понятной навигации
     rar_cnt = Counter(UNITS.get(x["unit_id"], {}).get("rar", "uncommon") for x in all_u)
     shiny_cnt = sum(1 for x in all_u if int(x.get("is_shiny") or 0) == 1)
 
     if cat == "deck":
-        filtered = list(deck)
-        filtered.sort(key=lambda x: int(x["equip_slot"]))
+        filtered = sorted(deck, key=lambda x: int(x["equip_slot"]))
     elif cat == "all":
-        filtered = list(all_u)
-        filtered.sort(key=lambda x: (RARITIES.get(UNITS[x["unit_id"]]["rar"], RARITIES["uncommon"])["order"], calc_unit_stats(x, bp)["dps"]), reverse=True)
+        filtered = sorted(
+            all_u,
+            key=lambda x: (RARITIES.get(UNITS[x["unit_id"]]["rar"], RARITIES["uncommon"])["order"], calc_unit_stats(x, bp)["dps"]),
+            reverse=True,
+        )
     elif cat == "shiny":
-        filtered = [x for x in all_u if int(x.get("is_shiny") or 0) == 1]
-        filtered.sort(key=lambda x: calc_unit_stats(x, bp)["dps"], reverse=True)
+        filtered = sorted([x for x in all_u if int(x.get("is_shiny") or 0) == 1], key=lambda x: calc_unit_stats(x, bp)["dps"], reverse=True)
     else:
-        filtered = [x for x in all_u if UNITS.get(x["unit_id"], {}).get("rar") == cat]
-        filtered.sort(key=lambda x: (int(x["equip_slot"]) > 0, calc_unit_stats(x, bp)["dps"]), reverse=True)
+        filtered = sorted(
+            [x for x in all_u if UNITS.get(x["unit_id"], {}).get("rar") == cat],
+            key=lambda x: (int(x["equip_slot"]) > 0, calc_unit_stats(x, bp)["dps"]),
+            reverse=True,
+        )
 
     per = 6
     tp = max(1, (len(filtered) + per - 1) // per)
     page = max(0, min(page, tp - 1))
     chunk = filtered[page * per : (page + 1) * per]
 
-    t_rows = []
-    btn_rows: List[Dict[str, Any]] = []
-    buf: List[Dict[str, Any]] = []
+    t_rows, btn_rows, buf = [], [], []
     for row in chunk:
         st = calc_unit_stats(row, bp)
         sl = int(row["equip_slot"])
@@ -104,7 +108,7 @@ async def render_inventory(target: Union[Message, CallbackQuery], uid: int, cat:
         stat_s = (
             f"+{st['boost_pct']:g}% DMG (Booster)"
             if st["atk_type"] == "Booster"
-            else f"{fmt_num(st['dps'])} DPS · КД {st['cd']}с · R:{st['range']:g}"
+            else f"{fmt_num(st['dps'])} DPS · КД {st['cd']}с · R:{st['range']:g}м"
         )
         t_rows.append([rt_bold(fmt_unit_label(row)), stat_s, sl_s])
         buf.append(btn_cb(fmt_unit_label(row, short=True), f"inv:v:{row['id']}:{cat}:{page}", style="success" if sl > 0 else None))
@@ -131,7 +135,7 @@ async def render_inventory(target: Union[Message, CallbackQuery], uid: int, cat:
     await send_rich_screen(target, [
         blk_paragraph(rt_bold(f"🐻 Инвентарь ({len(all_u)}/{bon['inv_cap']}) • {_INV_CAT_TITLES[cat]}")),
         blk_paragraph(
-            f"Колода: {d_sum['count']}/{config.DECK_SIZE} | ⚡ {fmt_num(d_sum['total_dps'])} DPS"
+            f"Колода: {d_sum['count']}/{config.DECK_SIZE} уник. | ⚡ {fmt_num(d_sum['total_dps'])} DPS"
             + (f" (Endo +{bp:g}%)" if bp > 0 else "")
             + f"\n{summary_bar}"
         ),
@@ -155,9 +159,93 @@ async def render_inventory(target: Union[Message, CallbackQuery], uid: int, cat:
         ]),
         blk_buttons([
             btn_cb("⚡ Equip Best", "inv:best", style="success"),
-            btn_cb("💰 Продать слабых", "inv:sellweak", style="danger"),
+            btn_cb("💰 Массовая продажа", "inv:sellmenu", style="danger"),
         ]),
     ])
+
+
+# -------------------- 💰 МЕНЮ МАССОВОЙ ПРОДАЖИ (UNCOMMON-EPIC / MYTHICAL / SECRET) --------------------
+
+def _collect_sellables(all_u: List[Dict[str, Any]], rars: Tuple[str, ...]) -> Tuple[List[Dict[str, Any]], int]:
+    items = [
+        x for x in all_u
+        if int(x["equip_slot"]) == 0
+        and int(x["is_locked"]) == 0
+        and int(x["is_shiny"]) == 0
+        and not str(x.get("enchant") or "")
+        and UNITS.get(x["unit_id"], {}).get("rar") in rars
+    ]
+    tot_tokens = sum(int(RARITIES[UNITS[x["unit_id"]]["rar"]]["sell"]) for x in items)
+    return items, tot_tokens
+
+
+async def render_mass_sell_menu(target: Union[Message, CallbackQuery], uid: int) -> None:
+    all_u = await db.get_units(uid)
+    low_u, low_t = _collect_sellables(all_u, ("uncommon", "rare", "epic"))
+    myth_u, myth_t = _collect_sellables(all_u, ("mythical",))
+    sec_u, sec_t = _collect_sellables(all_u, ("secret",))
+
+    await send_rich_screen(target, [
+        blk_paragraph(rt_bold("💰 Массовая продажа юнитов")),
+        blk_paragraph(rt_italic("Юниты в колоде, под замком 🔒, ✨ Shiny и с энчантами защищены и НЕ продаются.")),
+        blk_table([
+            [rt_bold("🟢🔵🟣 Uncommon–Epic"), f"{len(low_u)} шт.", f"+{low_t:,} 🪙"],
+            [rt_bold("🟡 Mythical"), f"{len(myth_u)} шт.", f"+{myth_t:,} 🪙"],
+            [rt_bold("🔴 Secret"), f"{len(sec_u)} шт.", f"+{sec_t:,} 🪙"],
+        ], headers=["Категория", "Свободно", "Выручка"]),
+        blk_buttons([
+            btn_cb(f"💰 Unc–Epic ({len(low_u)})", "inv:mass:low", style="success" if low_u else None),
+            btn_cb(f"💰 Mythical ({len(myth_u)})", "inv:mass:myth", style="primary" if myth_u else None),
+        ]),
+        blk_buttons([
+            btn_cb(f"💰 Secret ({len(sec_u)})", "inv:mass:sec", style="danger" if sec_u else None),
+            btn_cb("🔙 В Инвентарь", "inv:f:all:0"),
+        ]),
+    ])
+
+
+# -------------------- 📊 ПОНЯТНАЯ ПОДРОБНАЯ КАРТОЧКА СТАТИСТИК ЮНИТА --------------------
+
+def _build_unit_stats_lines(row: Dict[str, Any], st: Dict[str, Any], bp: float) -> Tuple[List[str], List[str]]:
+    """Возвращает (список строк характеристик, список особых эффектов)."""
+    is_sh = int(row.get("is_shiny") or 0) == 1
+    lines: List[str] = []
+
+    if st["atk_type"] == "Booster":
+        lines.append(f"📡 Аура: +{st['boost_pct']:g}% DMG всем союзникам в колоде (пассивно, не атакует)")
+        lines.append(f"📏 Радиус: {st['range']:g}м — {st['range_tier']}")
+        return lines, []
+
+    dmg_notes: List[str] = []
+    if is_sh:
+        dmg_notes.append("Shiny +25%")
+    if st["dmg_ench_pct"] > 0:
+        dmg_notes.append(f"энчант +{st['dmg_ench_pct']}%")
+    if bp > 0:
+        dmg_notes.append(f"Endo +{bp:g}%")
+    dmg_extra = f" (база {fmt_num(st['base_dmg'])} · {', '.join(dmg_notes)})" if dmg_notes else ""
+    lines.append(f"💥 Урон за удар: {fmt_num(st['dmg'])} DMG{dmg_extra}")
+
+    cd_extra = f" (база {st['base_cd']:.2f}с · энчант -{st['cd_ench_pct']}%)" if st["cd_ench_pct"] > 0 else ""
+    lines.append(f"⏱ Перезарядка: {st['cd']:.2f}с{cd_extra}")
+
+    dps_extra = f" (с Endo: {fmt_num(st['dps_with_endo'])} DPS)" if bp <= 0 else f" (без Endo: {fmt_num(st['solo_dps'])} DPS)"
+    lines.append(f"⚡ Итоговый DPS: {fmt_num(st['dps'])} DPS{dps_extra}")
+
+    rng_extra = f" (база {st['base_range']:g}м · +{st['rng_ench_pct']}%)" if st["rng_ench_pct"] > 0 else ""
+    lines.append(f"📏 Радиус: {st['range']:g}м{rng_extra} — {st['range_tier']}")
+    lines.append(f"🎯 Шанс крита: {int(round(st['crit_ch'] * 100))}% (до +15% за запас радиуса, пробивает броню)")
+
+    fx_list: List[str] = []
+    if st["boss_pct"] > 0:
+        fx_list.append(f"👑 +{int(round(st['boss_pct']))}% урона по Боссам")
+    if st["slow_pct"] > 0:
+        fx_list.append(f"❄️ Замедление врагов -{st['slow_pct']}%")
+    if st["burn"]:
+        fx_list.append("🔥 Поджог (5% макс. HP/ход)")
+    if st["stun_ch"] > 0:
+        fx_list.append(f"⚡ Оглушение {int(round(st['stun_ch'] * 100))}%")
+    return lines, fx_list
 
 
 async def render_unit_detail(
@@ -183,26 +271,14 @@ async def render_unit_detail(
     sl = int(row["equip_slot"])
     sell_v = int(rm["sell"]) * (3 if row["is_shiny"] else 1)
 
-    stat_line = (
-        f"+{st['boost_pct']:g}% DMG всей колоде (Booster)"
-        if st["atk_type"] == "Booster"
-        else f"{fmt_num(st['dmg'])} DMG / {st['cd']:.2f}с = {fmt_num(st['dps'])} DPS | Range {st['range']:g}"
-    )
+    stat_lines, fx_list = _build_unit_stats_lines(row, st, bp)
+    atk_lbl = ATK_TYPE_LABELS[m["atk_type"]]
+    atk_det = ATK_TYPE_DETAILS.get(m["atk_type"], "")
 
     ex_line = ""
     if m["rar"] in ("secret", "nightmare") or int(row.get("is_shiny") or 0):
         ex = await db.get_exist_count(str(row["unit_id"]), int(row.get("is_shiny") or 0))
         ex_line = f"Exist: {ex:,} (#{int(row['serial_num']):04d})"
-
-    t_rows = [
-        [rt_bold("Юнит"), fmt_unit_label(row)],
-        [rt_bold("Редкость / Тип"), f"{rm['ico']} {rm['name']} | {ATK_TYPE_LABELS[m['atk_type']]}"],
-        [rt_bold("Статы"), stat_line],
-        [rt_bold("Энчант"), e_txt],
-        [rt_bold("Источник"), m["source"]],
-    ]
-    if ex_line:
-        t_rows.append([rt_bold("Тираж"), ex_line])
 
     slot_btns_rich = [
         btn_cb(f"{'• ' if sl == s else ''}Слот {s}", f"inv:slot:{inst_id}:{s}:{cat}:{back_page}", style="success" if sl == s else "primary")
@@ -215,13 +291,26 @@ async def render_unit_detail(
         act_rich.append(btn_cb("🔮 Энчант (1👻)", f"ench:v:{inst_id}", style="primary"))
     act_rich.append(btn_cb("🔓" if row["is_locked"] else "🔒 Замок", f"inv:lck:{inst_id}:{cat}:{back_page}"))
 
-    blocks_fb = [
-        blk_paragraph(rt_bold(f"🐻 {m['name']}")),
-        blk_table(t_rows),
+    blocks_fb: List[Dict[str, Any]] = [
+        blk_paragraph(rt_bold(fmt_unit_label(row))),
+        blk_paragraph(
+            f"Редкость: {rm['ico']} {rm['name']} | {'✨ Shiny (+25% DMG)' if row['is_shiny'] else 'Обычный'}\n"
+            f"Тип атаки: {atk_lbl} — {atk_det}"
+        ),
+        blk_paragraph(rt_bold("📊 Характеристики в бою:\n"), "\n".join(f"• {x}" for x in stat_lines)),
+    ]
+    if fx_list:
+        blocks_fb.append(blk_paragraph(rt_bold("✨ Особые эффекты: "), " · ".join(fx_list)))
+    blocks_fb.append(blk_paragraph(
+        f"🔮 Энчант: {e_txt}\n"
+        + (f"🏷 Тираж: {ex_line}\n" if ex_line else "")
+        + f"📍 Источник: {m['source']}"
+    ))
+    blocks_fb.extend([
         blk_buttons(slot_btns_rich[:3]),
         blk_buttons(slot_btns_rich[3:]),
         blk_buttons(act_rich),
-    ]
+    ])
     if sl == 0 and not row["is_locked"]:
         blocks_fb.append(blk_buttons([btn_cb(f"💰 Продать (+{sell_v}🪙)", f"inv:sell:{inst_id}:{cat}:{back_page}", style="danger")]))
     blocks_fb.append(blk_buttons([btn_cb("Назад в Инвентарь", f"inv:f:{cat}:{back_page}")]))
@@ -233,11 +322,14 @@ async def render_unit_detail(
 
     cap = (
         f"<b>{esc(fmt_unit_label(row))}</b>\n"
-        f"• Редкость: {rm['ico']} {rm['name']} | {ATK_TYPE_LABELS[m['atk_type']]}\n"
-        f"• Статы: <b>{esc(stat_line)}</b>\n"
-        f"• Энчант: <b>{esc(e_txt)}</b>\n"
-        + (f"• Тираж: {esc(ex_line)}\n" if ex_line else "")
-        + f"• Источник: <i>{esc(m['source'])}</i>"
+        f"{rm['ico']} {rm['name']} | {esc(atk_lbl)}\n"
+        f"<i>{esc(atk_det)}</i>\n\n"
+        f"<b>📊 Характеристики:</b>\n"
+        + "\n".join(f"• {esc(x)}" for x in stat_lines)
+        + (f"\n• ✨ {esc(' · '.join(fx_list))}" if fx_list else "")
+        + f"\n\n🔮 <b>Энчант:</b> {esc(e_txt)}"
+        + (f"\n🏷 {esc(ex_line)}" if ex_line else "")
+        + f"\n📍 <i>{esc(m['source'])}</i>"
     )
     kb_rows: List[List[InlineKeyboardButton]] = [
         [InlineKeyboardButton(text=f"{'• ' if sl == s else ''}Слот {s}", callback_data=f"inv:slot:{inst_id}:{s}:{cat}:{back_page}") for s in range(1, 4)],
@@ -257,7 +349,7 @@ async def render_unit_detail(
     await send_photo_or_rich(target, photo_id, cap, blocks_fb, InlineKeyboardMarkup(inline_keyboard=kb_rows))
 
 
-# -------------------- 🔮 ЭНЧАНТЫ ЗА 👻 SOULS (ДО SHADOW 0.1%) --------------------
+# -------------------- 🔮 ЭНЧАНТЫ + ⚡ АВТОРОЛЛ ДО ЦЕЛИ --------------------
 
 async def render_enchant_picker(target: Union[Message, CallbackQuery], uid: int, page: int = 0) -> None:
     u = await db.get_user(uid)
@@ -269,9 +361,7 @@ async def render_enchant_picker(target: Union[Message, CallbackQuery], uid: int,
     page = max(0, min(page, tp - 1))
     chunk = all_u[page * per : (page + 1) * per]
 
-    t_rows = []
-    btn_rows: List[Dict[str, Any]] = []
-    buf: List[Dict[str, Any]] = []
+    t_rows, btn_rows, buf = [], [], []
     for row in chunk:
         ek = str(row.get("enchant") or "")
         el = ENCHANTS[ek]["name"] if ek in ENCHANTS else "-"
@@ -319,12 +409,20 @@ async def render_enchant_unit(
     if last_log:
         blocks.append(blk_paragraph(rt_bold(last_log)))
     blocks.append(blk_table([
-        [rt_bold("Статы"), f"{fmt_num(st['dmg'])} DMG / {st['cd']:.2f}с = {fmt_num(st['dps'])} DPS | Range {st['range']:g}"],
+        [rt_bold("Статы"), f"{fmt_num(st['dmg'])} DMG / {st['cd']:.2f}с = {fmt_num(st['dps'])} DPS | Range {st['range']:g}м"],
         [rt_bold("Текущий энчант"), e_s],
-        [rt_bold("Баланс Souls"), f"👻 {int(u['souls']):,} (цена крутки: {config.ENCHANT_COST_SOULS} Soul)"],
+        [rt_bold("Баланс Souls"), f"👻 {int(u['souls']):,} (авторолл тратит до {config.ENCHANT_AUTOROLL_MAX}👻 до выпадения цели)"],
     ]))
     blocks.append(blk_buttons([
-        btn_cb(f"🔮 Крутить энчант ({config.ENCHANT_COST_SOULS}👻)", f"ench:roll:{inst_id}", style="danger"),
+        btn_cb(f"🔮 Крутить 1 раз ({config.ENCHANT_COST_SOULS}👻)", f"ench:roll:{inst_id}", style="success"),
+    ]))
+    blocks.append(blk_buttons([
+        btn_cb("⚡ Авто: Boss Killer+", f"ench:ar:{inst_id}:boss_killer", style="primary"),
+        btn_cb("⚡ Авто: Withered+", f"ench:ar:{inst_id}:withered", style="primary"),
+    ]))
+    blocks.append(blk_buttons([
+        btn_cb("⚡ Авто: Puppet's NM+", f"ench:ar:{inst_id}:puppets_nightmare", style="danger"),
+        btn_cb("⚡ Авто: 🖤 Shadow", f"ench:ar:{inst_id}:shadow", style="danger"),
     ]))
     blocks.append(blk_buttons([
         btn_cb("📋 Таблица шансов", f"ench:list:{inst_id}"),
@@ -333,15 +431,13 @@ async def render_enchant_unit(
     await send_rich_screen(target, blocks)
 
 
-# -------------------- 🎁 ПОДАРКИ (11 PRESENTS) И 4 REMNANTS --------------------
+# -------------------- 🎁 ПОДАРКИ И 📖 ИНДЕКС --------------------
 
 async def render_presents_hub(target: Union[Message, CallbackQuery], uid: int) -> None:
     bag = await db.get_presents(uid)
     have_ex1, sb_cl = await db.get_exclusive1_progress(uid)
 
-    t_rows = []
-    btn_rows: List[Dict[str, Any]] = []
-    buf: List[Dict[str, Any]] = []
+    t_rows, btn_rows, buf = [], [], []
     for key, qty in bag.items():
         meta = PRESENTS.get(key) if key in PRESENTS else REMNANTS.get(key)
         if not meta:
@@ -354,7 +450,7 @@ async def render_presents_hub(target: Union[Message, CallbackQuery], uid: int) -
     if buf:
         btn_rows.append(blk_buttons(buf))
     if not t_rows:
-        t_rows.append(["Подарков пока нет", "Выбивайте в катках, Pass и Playtime Gifts!"])
+        t_rows.append(["Подарков пока нет", "Выбивайте в катках, AFK, Pass и Playtime Gifts!"])
 
     blocks: List[Dict[str, Any]] = [
         blk_paragraph(rt_bold("🎁 Подарки (Presents) и Remnants")),
@@ -449,8 +545,6 @@ async def render_present_detail(
     await send_photo_or_rich(target, photo_id, cap, blocks_fb, InlineKeyboardMarkup(inline_keyboard=kb_rows))
 
 
-# -------------------- 📖 ИНДЕКС И ЗАБОР 🖤 SHADOW BONNIE --------------------
-
 async def render_index_screen(target: Union[Message, CallbackQuery], uid: int, page: int = 0) -> None:
     idx = await db.get_index_entries(uid)
     have_ex1, sb_cl = await db.get_exclusive1_progress(uid)
@@ -535,31 +629,47 @@ async def cb_inv_f(cb: CallbackQuery) -> None:
 async def cb_inv_best(cb: CallbackQuery) -> None:
     touch_player(cb.from_user.id)
     cnt, dps = await equip_best_deck(cb.from_user.id)
-    await cb.answer(f"Поставлены лучшие {cnt} юнитов ({fmt_num(dps)} DPS)")
+    await cb.answer(f"Поставлены лучшие {cnt} уник. юнитов ({fmt_num(dps)} DPS)")
     await render_inventory(cb, cb.from_user.id, "deck", 0)
 
 
-@router.callback_query(F.data == "inv:sellweak")
-async def cb_inv_sellweak(cb: CallbackQuery) -> None:
+@router.callback_query(F.data == "inv:sellmenu")
+async def cb_inv_sellmenu(cb: CallbackQuery) -> None:
+    touch_player(cb.from_user.id)
+    await render_mass_sell_menu(cb, cb.from_user.id)
+    await cb.answer()
+
+
+@router.callback_query(F.data.startswith("inv:mass:"))
+async def cb_inv_mass_sell(cb: CallbackQuery) -> None:
     uid = cb.from_user.id
     touch_player(uid)
-    all_u = await db.get_units(uid)
-    to_sell = [
-        x for x in all_u
-        if int(x["equip_slot"]) == 0
-        and int(x["is_locked"]) == 0
-        and int(x["is_shiny"]) == 0
-        and not str(x.get("enchant") or "")
-        and UNITS.get(x["unit_id"], {}).get("rar") in ("uncommon", "rare", "epic")
-    ]
-    if not to_sell:
-        await cb.answer("Нет свободных Uncommon/Rare/Epic без чар и Shiny.", show_alert=True)
+    kind = cb.data.split(":")[2]
+    rars_map = {
+        "low":  ("uncommon", "rare", "epic"),
+        "myth": ("mythical",),
+        "sec":  ("secret",),
+    }
+    rars = rars_map.get(kind)
+    if not rars:
+        await cb.answer("Категория не найдена.")
         return
-    tot_t = sum(int(RARITIES[UNITS[x["unit_id"]]["rar"]]["sell"]) for x in to_sell)
+    all_u = await db.get_units(uid)
+    to_sell, tot_t = _collect_sellables(all_u, rars)
+    if not to_sell:
+        await cb.answer("Нет свободных юнитов без чар и Shiny в этой категории.", show_alert=True)
+        return
     cnt = await db.delete_units(uid, [int(x["id"]) for x in to_sell])
     await db.add_currency(uid, tokens=tot_t)
-    await cb.answer(f"Продано {cnt} юнитов: +{tot_t:,} Tokens", show_alert=True)
-    await render_inventory(cb, uid, "all", 0)
+    await cb.answer(f"💰 Продано {cnt} юнитов: +{tot_t:,} Tokens", show_alert=True)
+    await render_mass_sell_menu(cb, uid)
+
+
+@router.callback_query(F.data == "inv:sellweak")
+async def cb_inv_sellweak_compat(cb: CallbackQuery) -> None:
+    touch_player(cb.from_user.id)
+    await render_mass_sell_menu(cb, cb.from_user.id)
+    await cb.answer()
 
 
 @router.callback_query(F.data.startswith("inv:v:"))
@@ -574,8 +684,8 @@ async def cb_inv_v(cb: CallbackQuery) -> None:
 async def cb_inv_slot(cb: CallbackQuery) -> None:
     touch_player(cb.from_user.id)
     _, _, iid_s, sl_s, cat, p_s = cb.data.split(":")
-    _, msg = await db.set_unit_slot(cb.from_user.id, int(iid_s), int(sl_s))
-    await cb.answer(msg)
+    ok, msg = await db.set_unit_slot(cb.from_user.id, int(iid_s), int(sl_s))
+    await cb.answer(msg, show_alert=not ok)
     await render_unit_detail(cb, cb.from_user.id, int(iid_s), cat, int(p_s))
 
 
@@ -630,6 +740,17 @@ async def cb_ench_roll(cb: CallbackQuery) -> None:
         await cb.answer(msg, show_alert=False)
         return
     await cb.answer(msg, show_alert=not ok or picked in ("shadow", "puppets_nightmare"))
+    await render_enchant_unit(cb, uid, iid, last_log=msg if ok else None)
+
+
+@router.callback_query(F.data.startswith("ench:ar:"))
+async def cb_ench_autoroll(cb: CallbackQuery) -> None:
+    uid = cb.from_user.id
+    touch_player(uid)
+    _, _, iid_s, tgt = cb.data.split(":")
+    iid = int(iid_s)
+    ok, msg, _ = await autoroll_unit_enchant(uid, iid, tgt)
+    await cb.answer(msg, show_alert=True)
     await render_enchant_unit(cb, uid, iid, last_log=msg if ok else None)
 
 
